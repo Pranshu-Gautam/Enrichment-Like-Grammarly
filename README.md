@@ -23,6 +23,23 @@ Greenfield sales-enrichment product with three parts:
    - `npm run build`
    - Load `extension/dist` as an unpacked Chrome extension.
 
+## One-command startup on Windows
+
+After the first-time installs are done, you can start the local stack with one command instead of three terminals:
+
+- `start-dev.cmd`
+
+That launcher starts:
+
+- the FastAPI backend
+- the Next.js web app
+- the extension build watcher
+
+Helpful options:
+
+- `start-dev.cmd --check`
+- `start-dev.cmd --skip-extension`
+
 ## Demo mode
 
 If provider keys are missing, the backend falls back to synthetic/demo research so the UI remains usable end to end. Every synthetic record is tagged in the API payloads.

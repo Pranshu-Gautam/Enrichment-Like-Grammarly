@@ -67,3 +67,15 @@ def test_lookup_flow() -> None:
     sync = client.post(f"/v1/lookups/{lookup_id}/hubspot-sync", headers=headers, json={"include_inferred": False})
     assert sync.status_code == 200
     assert sync.json()["lookup_status"] == "completed"
+
+
+def test_cors_preflight_allows_loopback_web_origin() -> None:
+    response = client.options(
+        "/v1/auth/register",
+        headers={
+            "Origin": "http://127.0.0.1:3000",
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "content-type",
+        },
+    )
+    assert response.status_code == 200

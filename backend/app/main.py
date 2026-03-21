@@ -11,6 +11,18 @@ from app.db import create_db_and_tables
 settings_obj = get_settings()
 
 
+def allowed_web_origins() -> list[str]:
+    configured = settings_obj.web_base_url.rstrip("/")
+    return sorted(
+        {
+            configured,
+            configured.replace("://localhost", "://127.0.0.1"),
+            "http://localhost:3000",
+            "http://127.0.0.1:3000",
+        }
+    )
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     create_db_and_tables()
@@ -21,7 +33,7 @@ app = FastAPI(title=settings_obj.app_name, lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[settings_obj.web_base_url, "http://localhost:3000"],
+    allow_origins=allowed_web_origins(),
     allow_origin_regex=r"chrome-extension://.*",
     allow_credentials=True,
     allow_methods=["*"],

@@ -1,0 +1,22 @@
+{
+  "manifest_version": 3,
+  "name": "Instant Prospect Lookup",
+  "version": "0.1.0",
+  "description": "Highlight a prospect name on LinkedIn or a company site and generate a source-backed sales brief.",
+  "permissions": ["storage", "activeTab", "scripting"],
+  "host_permissions": ["https://*/*", "http://*/*"],
+  "action": {
+    "default_title": "Instant Prospect Lookup",
+    "default_popup": "src/popup.html"
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://*/*", "http://*/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

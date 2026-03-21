@@ -1,0 +1,185 @@
+"use client";
+
+import Link from "next/link";
+import { useParams } from "next/navigation";
+import { useEffect, useState } from "react";
+import { deepenLookup, getLookup, LookupDetail, syncHubSpot } from "../../../lib/api";
+import { StatusBadge } from "../../../components/status-badge";
+
+export default function LookupDetailPage() {
+  const params = useParams<{ id: string }>();
+  const [lookup, setLookup] = useState<LookupDetail | null>(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState<"" | "deepen" | "sync">("");
+
+  async function refresh() {
+    if (!params?.id) {
+      return;
+    }
+    try {
+      const data = await getLookup(params.id);
+      setLookup(data);
+      setError("");
+    } catch (fetchError) {
+      setError(fetchError instanceof Error ? fetchError.message : "Failed to load lookup");
+    }
+  }
+
+  useEffect(() => {
+    void refresh();
+  }, [params?.id]);
+
+  async function handleDeepen() {
+    if (!lookup) {
+      return;
+    }
+    setBusy("deepen");
+    try {
+      await deepenLookup(lookup.id);
+      await refresh();
+    } catch (actionError) {
+      setError(actionError instanceof Error ? actionError.message : "Deep research failed");
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function handleSync() {
+    if (!lookup) {
+      return;
+    }
+    setBusy("sync");
+    try {
+      await syncHubSpot(lookup.id, false);
+      await refresh();
+    } catch (actionError) {
+      setError(actionError instanceof Error ? actionError.message : "HubSpot sync failed");
+    } finally {
+      setBusy("");
+    }
+  }
+
+  if (!lookup) {
+    return <main className="card">{error || "Loading lookup..."}</main>;
+  }
+
+  const person = lookup.quick_brief_json.person;
+  const contactSummary = lookup.quick_brief_json.contact_summary;
+
+  return (
+    <main className="grid">
+      <div className="card">
+        <div className="actions" style={{ justifyContent: "space-between" }}>
+          <div>
+            <Link className="pill" href="/lookups">
+              Back to lookups
+            </Link>
+            <h3 style={{ marginTop: 16 }}>{person?.full_name || lookup.selected_text}</h3>
+            <p className="muted">
+              {person?.role || "Prospect"} {person?.company ? `at ${person.company}` : ""} on {lookup.page_title}
+            </p>
+          </div>
+          <div className="actions">
+            <button className="btn warning" onClick={() => void handleDeepen()} disabled={busy !== ""}>
+              {busy === "deepen" ? "Running..." : "Deepen dossier"}
+            </button>
+            <button className="btn" onClick={() => void handleSync()} disabled={busy !== ""}>
+              {busy === "sync" ? "Syncing..." : "Sync to HubSpot"}
+            </button>
+          </div>
+        </div>
+        <div className="meta">
+          <StatusBadge label={lookup.quick_status} />
+          <StatusBadge label={lookup.deep_status} />
+          <StatusBadge label={lookup.hubspot_status} />
+        </div>
+        {error ? <div className="status danger" style={{ marginTop: 12 }}>{error}</div> : null}
+      </div>
+
+      <div className="grid two">
+        <section className="card stack">
+          <div>
+            <h3>Quick brief</h3>
+            <p className="muted">{lookup.quick_brief_json.summary}</p>
+          </div>
+          <div className="kpi-row">
+            <div className="kpi">
+              <span className="muted">Verified</span>
+              <strong>{contactSummary?.verified ?? 0}</strong>
+            </div>
+            <div className="kpi">
+              <span className="muted">Provider-sourced</span>
+              <strong>{contactSummary?.provider_sourced ?? 0}</strong>
+            </div>
+            <div className="kpi">
+              <span className="muted">Inferred</span>
+              <strong>{contactSummary?.inferred ?? 0}</strong>
+            </div>
+          </div>
+          <div className="list">
+            {(lookup.quick_brief_json.talking_points || []).map((point) => (
+              <div className="list-item" key={point}>
+                <p>{point}</p>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        <section className="card stack">
+          <div>
+            <h3>Contacts</h3>
+            <p className="muted">Confidence tiers are kept separate so reps can decide what should actually be used.</p>
+          </div>
+          <div className="list">
+            {lookup.contacts.map((contact) => (
+              <div className="list-item" key={contact.id}>
+                <h4>{contact.kind}</h4>
+                <p>{contact.value}</p>
+                <div className="meta">
+                  <StatusBadge label={contact.confidence_tier} />
+                  <span className="pill">{contact.provider}</span>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      </div>
+
+      <div className="grid two">
+        <section className="card stack">
+          <h3>Sources</h3>
+          <div className="list">
+            {lookup.sources.map((source) => (
+              <a className="list-item" href={source.url} key={source.id} rel="noreferrer" target="_blank">
+                <h4>{source.title}</h4>
+                <p className="muted">{source.snippet}</p>
+                <div className="meta">
+                  <span className="pill">{source.provider}</span>
+                  <span className="pill">{source.credibility}</span>
+                </div>
+              </a>
+            ))}
+          </div>
+        </section>
+        <section className="card stack">
+          <h3>Deep dossier</h3>
+          {lookup.deep_dossier_json.headline ? (
+            <>
+              <p className="muted">{lookup.deep_dossier_json.headline}</p>
+              <div className="list">
+                {(lookup.deep_dossier_json.recommended_outreach || []).map((item) => (
+                  <div className="list-item" key={item}>
+                    <p>{item}</p>
+                  </div>
+                ))}
+              </div>
+            </>
+          ) : (
+            <p className="muted">Deep research has not been run yet for this lookup.</p>
+          )}
+        </section>
+      </div>
+    </main>
+  );
+}
+

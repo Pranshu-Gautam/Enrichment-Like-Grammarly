@@ -187,9 +187,6 @@ class WorkspaceSettingsUpdate(BaseModel):
 
 
 class IntegrationStatusRead(BaseModel):
-    tavily: bool
-    firecrawl: bool
-    peopledatalabs: bool
-    hunter: bool
+    perplexity: bool
     hubspot: bool
     queue_mode: str

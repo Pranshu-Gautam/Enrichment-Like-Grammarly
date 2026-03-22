@@ -108,10 +108,7 @@ export type ResolveResponse = {
 };
 
 export type IntegrationStatus = {
-  tavily: boolean;
-  firecrawl: boolean;
-  peopledatalabs: boolean;
-  hunter: boolean;
+  perplexity: boolean;
   hubspot: boolean;
   queue_mode: string;
 };
@@ -122,7 +119,10 @@ export type WorkspaceSettings = {
   allowed_host_patterns: string[];
 };
 
-const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000";
+const API_BASE = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000").replace(
+  /^http:\/\/localhost(?=[:/]|$)/i,
+  "http://127.0.0.1",
+);
 const TOKEN_KEY = "prospect_lookup_token";
 
 export function getToken(): string | null {

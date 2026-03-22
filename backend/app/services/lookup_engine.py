@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from sqlmodel import Session, select
 
 from app.models import CRMExport, Candidate, ContactMethod, Lookup, ResearchFinding, SourceDocument
-from app.services.providers import ContactSeed, ResearchProvider, SourceSeed
+from app.services.providers import ResearchProvider
 
 
 provider = ResearchProvider()
@@ -33,6 +33,7 @@ def resolve_lookup(session: Session, lookup: Lookup) -> tuple[list[Candidate], b
     if auto_selected and candidates:
         candidates[0].is_selected = True
         lookup.selected_candidate_id = candidates[0].id
+    lookup.last_error = None
     lookup.updated_at = datetime.now(timezone.utc)
     session.add(lookup)
     session.commit()
@@ -49,15 +50,15 @@ def _clear_existing_research(session: Session, lookup_id: str) -> None:
             session.delete(record)
 
 
-def run_quick_enrichment(session: Session, lookup: Lookup, candidate: Candidate) -> Lookup:
-    _clear_existing_research(session, lookup.id)
-    sources = provider.search_sources(candidate.full_name, candidate.company or "", lookup.page_url)
-    contacts = provider.enrich_contacts(candidate.full_name, candidate.company or "", lookup.page_url)
-    findings = build_quick_findings(candidate, sources, contacts)
+def _store_sources(session: Session, lookup_id: str, sources: list[object], existing_urls: set[str] | None = None) -> None:
+    seen_urls = set(existing_urls or set())
     for source in sources:
+        if getattr(source, "url", "") in seen_urls:
+            continue
+        seen_urls.add(getattr(source, "url", ""))
         session.add(
             SourceDocument(
-                lookup_id=lookup.id,
+                lookup_id=lookup_id,
                 title=source.title,
                 url=source.url,
                 snippet=source.snippet,
@@ -66,7 +67,25 @@ def run_quick_enrichment(session: Session, lookup: Lookup, candidate: Candidate)
                 credibility=source.credibility,
             )
         )
-    for contact in contacts:
+
+
+def run_quick_enrichment(session: Session, lookup: Lookup, candidate: Candidate) -> Lookup:
+    _clear_existing_research(session, lookup.id)
+    quick = provider.build_quick_research(
+        candidate.full_name,
+        candidate.role or "",
+        candidate.company or "",
+        candidate.linkedin_url or "",
+        lookup.page_url,
+        lookup.page_title,
+        lookup.context_snippet,
+    )
+    candidate.role = quick.role or candidate.role
+    candidate.company = quick.company or candidate.company
+    candidate.linkedin_url = quick.linkedin_url or candidate.linkedin_url
+    session.add(candidate)
+    _store_sources(session, lookup.id, quick.sources)
+    for contact in quick.contacts:
         session.add(
             ContactMethod(
                 lookup_id=lookup.id,
@@ -78,7 +97,7 @@ def run_quick_enrichment(session: Session, lookup: Lookup, candidate: Candidate)
                 notes=contact.notes,
             )
         )
-    for finding in findings:
+    for finding in quick.findings:
         session.add(
             ResearchFinding(
                 lookup_id=lookup.id,
@@ -88,8 +107,25 @@ def run_quick_enrichment(session: Session, lookup: Lookup, candidate: Candidate)
                 citations_json=finding["citations_json"],
             )
         )
-    lookup.quick_brief_json = build_quick_brief(candidate, sources, contacts, findings)
+    lookup.quick_brief_json = {
+        "summary": quick.summary,
+        "person": {
+            "full_name": candidate.full_name,
+            "role": quick.role or candidate.role,
+            "company": quick.company or candidate.company,
+            "linkedin_url": quick.linkedin_url or candidate.linkedin_url,
+        },
+        "recent_signals": quick.recent_signals,
+        "talking_points": quick.talking_points,
+        "source_mode": quick.source_mode,
+        "contact_summary": {
+            "verified": len([contact for contact in quick.contacts if contact.confidence_tier == "verified"]),
+            "provider_sourced": len([contact for contact in quick.contacts if contact.confidence_tier == "provider-sourced"]),
+            "inferred": len([contact for contact in quick.contacts if contact.confidence_tier == "inferred"]),
+        },
+    }
     lookup.quick_status = "completed"
+    lookup.last_error = None
     lookup.selected_candidate_id = candidate.id
     lookup.updated_at = datetime.now(timezone.utc)
     session.add(lookup)
@@ -98,90 +134,27 @@ def run_quick_enrichment(session: Session, lookup: Lookup, candidate: Candidate)
     return lookup
 
 
-def build_quick_findings(candidate: Candidate, sources: list[SourceSeed], contacts: list[ContactSeed]) -> list[dict[str, object]]:
-    citation_urls = [source.url for source in sources[:2]]
-    return [
-        {
-            "category": "role",
-            "title": "Current role context",
-            "detail": f"{candidate.full_name} appears aligned with {candidate.role or 'sales'} responsibilities at {candidate.company or 'the current company context'}.",
-            "citations_json": citation_urls,
-        },
-        {
-            "category": "outreach",
-            "title": "Suggested opener",
-            "detail": f"Open with {candidate.company}'s current growth motion and tie the message to {candidate.role or 'their team'} priorities.",
-            "citations_json": citation_urls,
-        },
-        {
-            "category": "contact",
-            "title": "Contact coverage",
-            "detail": f"Collected {len(contacts)} contact points across verified, provider-sourced, and inferred tiers.",
-            "citations_json": [contact.source_url for contact in contacts if contact.source_url][:2],
-        },
-    ]
-
-
-def build_quick_brief(
-    candidate: Candidate,
-    sources: list[SourceSeed],
-    contacts: list[ContactSeed],
-    findings: list[dict[str, object]],
-) -> dict[str, object]:
-    return {
-        "summary": f"{candidate.full_name} is the current best match for this lookup, likely working as {candidate.role or 'a prospect'} at {candidate.company or 'the company in context'}.",
-        "person": {
-            "full_name": candidate.full_name,
-            "role": candidate.role,
-            "company": candidate.company,
-            "linkedin_url": candidate.linkedin_url,
-        },
-        "recent_signals": [source.title for source in sources[:3]],
-        "talking_points": [finding["detail"] for finding in findings],
-        "source_mode": "synthetic" if all(source.provider == "synthetic" for source in sources) else "live",
-        "contact_summary": {
-            "verified": len([contact for contact in contacts if contact.confidence_tier == "verified"]),
-            "provider_sourced": len([contact for contact in contacts if contact.confidence_tier == "provider-sourced"]),
-            "inferred": len([contact for contact in contacts if contact.confidence_tier == "inferred"]),
-        },
-    }
-
-
 def run_deep_enrichment(session: Session, lookup: Lookup) -> Lookup:
     candidate = session.get(Candidate, lookup.selected_candidate_id) if lookup.selected_candidate_id else None
     if not candidate:
         raise ValueError("Lookup has no selected candidate")
-    source_docs = session.exec(select(SourceDocument).where(SourceDocument.lookup_id == lookup.id)).all()
     contacts = session.exec(select(ContactMethod).where(ContactMethod.lookup_id == lookup.id)).all()
-    dossier = {
-        "headline": f"Dossier for {candidate.full_name}",
-        "career_timeline": [
-            f"Current known context: {candidate.role or 'Prospect'} at {candidate.company or 'Unknown Company'}.",
-            "Prior roles require live provider expansion or manual validation in production.",
-        ],
-        "likely_priorities": [
-            f"Improve outcomes for the {candidate.role or 'go-to-market'} function.",
-            "Reduce manual prospecting and improve conversion quality.",
-            "Support revenue execution with better contact coverage and relevance.",
-        ],
-        "pain_points": [
-            "Fragmented prospect research across multiple tabs.",
-            "Low-confidence contact data and unclear source provenance.",
-            "Slow handoff from enrichment to CRM action.",
-        ],
-        "relationship_signals": [doc.title for doc in source_docs[:4]],
-        "recommended_outreach": [
-            f"Reference {candidate.company} directly and tie the opener to {candidate.role or 'their'} revenue priorities.",
-            "Offer to reduce lookup-to-CRM time with source-backed research.",
-            "Use verified or provider-sourced contact routes before inferred patterns.",
-        ],
-        "contact_strategy": {
-            "primary": [contact.value for contact in contacts if contact.confidence_tier in {"verified", "provider-sourced"}][:3],
-            "fallback": [contact.value for contact in contacts if contact.confidence_tier == "inferred"][:2],
-        },
-    }
-    lookup.deep_dossier_json = dossier
+    deep = provider.build_deep_research(
+        candidate.full_name,
+        candidate.role or "",
+        candidate.company or "",
+        candidate.linkedin_url or "",
+        lookup.page_url,
+        lookup.page_title,
+        lookup.context_snippet,
+        str((lookup.quick_brief_json or {}).get("summary") or ""),
+        contacts,
+    )
+    existing_urls = {source.url for source in session.exec(select(SourceDocument).where(SourceDocument.lookup_id == lookup.id)).all()}
+    _store_sources(session, lookup.id, deep.sources, existing_urls=existing_urls)
+    lookup.deep_dossier_json = deep.dossier
     lookup.deep_status = "completed"
+    lookup.last_error = None
     lookup.updated_at = datetime.now(timezone.utc)
     session.add(lookup)
     session.commit()

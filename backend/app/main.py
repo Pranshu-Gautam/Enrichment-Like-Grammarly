@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager
+from urllib.parse import urlparse
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -11,16 +12,17 @@ from app.db import create_db_and_tables
 settings_obj = get_settings()
 
 
-def allowed_web_origins() -> list[str]:
-    configured = settings_obj.web_base_url.rstrip("/")
-    return sorted(
-        {
-            configured,
-            configured.replace("://localhost", "://127.0.0.1"),
-            "http://localhost:3000",
-            "http://127.0.0.1:3000",
-        }
-    )
+def build_allowed_origins(web_base_url: str) -> list[str]:
+    origins = {"http://localhost:3000", "http://127.0.0.1:3000", web_base_url}
+    parsed = urlparse(web_base_url)
+    scheme = parsed.scheme or "http"
+    hostname = parsed.hostname
+    port = f":{parsed.port}" if parsed.port else ""
+    if hostname == "localhost":
+        origins.add(f"{scheme}://127.0.0.1{port}")
+    if hostname == "127.0.0.1":
+        origins.add(f"{scheme}://localhost{port}")
+    return sorted(origins)
 
 
 @asynccontextmanager
@@ -33,7 +35,7 @@ app = FastAPI(title=settings_obj.app_name, lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=allowed_web_origins(),
+    allow_origins=build_allowed_origins(settings_obj.web_base_url),
     allow_origin_regex=r"chrome-extension://.*",
     allow_credentials=True,
     allow_methods=["*"],

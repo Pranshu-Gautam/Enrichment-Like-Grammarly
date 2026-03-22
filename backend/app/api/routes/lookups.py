@@ -76,7 +76,15 @@ def resolve(payload: ResolveRequest, session: Session = Depends(get_db), user: U
     session.add(lookup)
     session.commit()
     session.refresh(lookup)
-    candidates, auto_selected = resolve_lookup(session, lookup)
+    try:
+        candidates, auto_selected = resolve_lookup(session, lookup)
+    except Exception as exc:
+        lookup.resolved_status = "failed"
+        lookup.last_error = str(exc)
+        lookup.updated_at = datetime.now(timezone.utc)
+        session.add(lookup)
+        session.commit()
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
     selected = next((candidate for candidate in candidates if candidate.is_selected), None)
     return ResolveResponse(
         lookup_id=lookup.id,
@@ -110,7 +118,15 @@ def create_lookup(payload: StartLookupRequest, session: Session = Depends(get_db
     session.add(lookup)
     session.commit()
     session.refresh(lookup)
-    run_quick_enrichment(session, lookup, candidate)
+    try:
+        run_quick_enrichment(session, lookup, candidate)
+    except Exception as exc:
+        lookup.quick_status = "failed"
+        lookup.last_error = str(exc)
+        lookup.updated_at = datetime.now(timezone.utc)
+        session.add(lookup)
+        session.commit()
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
     refreshed = _get_lookup_for_user(session, lookup.id, user)
     return _assemble_lookup_detail(session, refreshed)
 

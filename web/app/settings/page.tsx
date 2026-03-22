@@ -86,7 +86,7 @@ export default function SettingsPage() {
       <section className="card stack">
         <div>
           <h3>Integration readiness</h3>
-          <p className="muted">Provider keys are optional for demo mode, but the statuses below show what is live.</p>
+          <p className="muted">Perplexity is optional for demo mode. HubSpot is only needed when you want real CRM sync.</p>
         </div>
         {integrations ? (
           <div className="list">

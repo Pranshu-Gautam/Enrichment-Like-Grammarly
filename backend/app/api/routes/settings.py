@@ -32,10 +32,7 @@ def update_workspace_settings(
 def integration_status() -> IntegrationStatusRead:
     settings = get_settings()
     return IntegrationStatusRead(
-        tavily=bool(settings.tavily_api_key),
-        firecrawl=bool(settings.firecrawl_api_key),
-        peopledatalabs=bool(settings.peopledatalabs_api_key),
-        hunter=bool(settings.hunter_api_key),
+        perplexity=bool(settings.perplexity_api_key),
         hubspot=bool(settings.hubspot_access_token),
         queue_mode=settings.queue_mode,
     )

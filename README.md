@@ -1,27 +1,115 @@
 # Instant Prospect Lookup
 
-Greenfield sales-enrichment product with three parts:
+Chrome extension plus web console for sales reps who want to highlight a person's name on LinkedIn or a company page and get a quick prospect brief, deeper dossier, and optional HubSpot sync.
 
-- `backend/`: FastAPI API, persistence, lookup orchestration, deep research jobs, HubSpot sync.
-- `web/`: Next.js team console for auth, history, settings, and lookup detail.
-- `extension/`: Chrome MV3 extension for highlight-driven prospect lookup on LinkedIn and company sites.
+This repository is a working beta, not a finished production product. The UI, API, extension, and data model are in place, but a meaningful part of the research stack is still synthetic or stubbed.
+
+## What exists today
+
+- `backend/`
+  - FastAPI API
+  - SQLModel persistence
+  - auth, lookup orchestration, workspace settings, deep-job queue wiring, HubSpot sync endpoint
+- `web/`
+  - Next.js team console
+  - auth flow, lookup history, lookup detail, settings page
+- `extension/`
+  - Chrome MV3 popup
+  - selection capture, candidate resolution flow, quick brief, deepen action, HubSpot sync action
+
+## Current product status
+
+The app builds and the automated API smoke test passes, but the product is only partially real:
+
+- Candidate resolution, quick research, and deep dossier generation now run through Perplexity when `PERPLEXITY_API_KEY` is configured.
+- Demo mode still falls back to synthetic data when Perplexity is not configured.
+- Contact data is still limited because the app is intentionally not using a dedicated contact database in this version.
+- Workspace host restrictions exist in settings, but they are not enforced by the extension yet.
+- HubSpot sync works in demo mode when no token is present and performs a limited contact upsert when a token is configured.
+
+If you want a stronger production product, the next engineering step is to harden the Perplexity-backed pipeline and improve source mapping, failure handling, and contact quality.
+
+## Architecture
+
+### Backend
+
+- Entry point: `backend/app/main.py`
+- Routes:
+  - `backend/app/api/routes/auth.py`
+  - `backend/app/api/routes/lookups.py`
+  - `backend/app/api/routes/settings.py`
+  - `backend/app/api/routes/health.py`
+- Core services:
+  - `backend/app/services/providers.py`
+  - `backend/app/services/lookup_engine.py`
+  - `backend/app/services/hubspot.py`
+  - `backend/app/services/queue.py`
+  - `backend/app/services/jobs.py`
+- Persistence:
+  - `backend/app/models.py`
+  - `backend/app/db.py`
+
+### Web console
+
+- App router pages:
+  - `web/app/page.tsx`
+  - `web/app/lookups/page.tsx`
+  - `web/app/lookups/[id]/page.tsx`
+  - `web/app/settings/page.tsx`
+- Shared client API:
+  - `web/lib/api.ts`
+
+### Chrome extension
+
+- Manifest:
+  - `extension/public/manifest.json`
+- Popup:
+  - `extension/src/popup.tsx`
+- Page capture:
+  - `extension/public/content.js`
+- Extension API client:
+  - `extension/src/lib/api.ts`
+
+## Current flow
+
+1. Rep highlights a name on a page.
+2. Extension captures:
+   - selected text
+   - page URL
+   - page title
+   - a bounded surrounding snippet
+3. Extension calls `POST /v1/lookups/resolve`.
+4. Backend creates a lookup and returns one candidate or several ranked candidates.
+5. Extension or web console calls `POST /v1/lookups`.
+6. Backend stores sources, contacts, findings, and a quick brief.
+7. User can call `POST /v1/lookups/{id}/deepen`.
+8. User can call `POST /v1/lookups/{id}/hubspot-sync`.
+
+## What is real vs synthetic
+
+### Real
+
+- auth and workspace isolation
+- lookup persistence
+- candidate and lookup records
+- quick/deep/hubspot status tracking
+- extension capture and popup workflow
+- web console history and detail views
+- queue wiring for inline or Redis/RQ execution
+
+### Synthetic or incomplete
+
+- person resolution quality
+- web research quality
+- deep dossier quality
+- contact enrichment quality
+- source citation quality
+- enforcement of supported host patterns
+- full HubSpot object association workflow
 
 ## Local development
 
-1. Copy `.env.example` to `.env`.
-2. Backend:
-   - Create a virtualenv.
-   - `pip install -r backend/requirements.txt`
-   - `uvicorn app.main:app --reload --app-dir backend`
-3. Web:
-   - `cd web`
-   - `npm install`
-   - `npm run dev`
-4. Extension:
-   - `cd extension`
-   - `npm install`
-   - `npm run build`
-   - Load `extension/dist` as an unpacked Chrome extension.
+Use `127.0.0.1` consistently for local development. The repo has had `localhost` versus `127.0.0.1` mismatches before, and those can cause browser fetch and CORS issues.
 
 ## One-command startup on Windows
 
@@ -40,13 +128,238 @@ Helpful options:
 - `start-dev.cmd --check`
 - `start-dev.cmd --skip-extension`
 
-## Demo mode
+### Prerequisites
 
-If provider keys are missing, the backend falls back to synthetic/demo research so the UI remains usable end to end. Every synthetic record is tagged in the API payloads.
+- Python 3.12+
+- Node 20+
+- Chrome
+- Optional: Docker Desktop
+- Optional: Redis and Postgres if you want queued jobs instead of inline SQLite mode
 
-## Docker
+### 1. Configure environment
 
-`docker compose up --build`
+```powershell
+Copy-Item .env.example .env
+```
 
-That starts Postgres, Redis, the API, and the background worker. The web console can still run locally with `npm run dev`.
+Default local values use:
 
+- API: `http://127.0.0.1:8000`
+- web: `http://127.0.0.1:3000`
+- database: local SQLite file `prospect_lookup.db`
+- queue mode: `inline`
+
+### 2. Start the backend
+
+```powershell
+python -m venv .venv
+.venv\Scripts\Activate.ps1
+pip install -r backend/requirements.txt
+python -m uvicorn app.main:app --reload --app-dir backend --host 127.0.0.1 --port 8000
+```
+
+Health check:
+
+```powershell
+Invoke-WebRequest http://127.0.0.1:8000/v1/health
+```
+
+### 3. Start the web console
+
+```powershell
+cd web
+npm install
+npm run dev -- --hostname 127.0.0.1 --port 3000
+```
+
+Open:
+
+- `http://127.0.0.1:3000`
+
+### 4. Build and load the extension
+
+```powershell
+cd extension
+npm install
+npm run build
+```
+
+In Chrome:
+
+1. Open `chrome://extensions`
+2. Enable Developer mode
+3. Click `Load unpacked`
+4. Select `extension/dist`
+
+## Docker mode
+
+```powershell
+docker compose up --build
+```
+
+This starts:
+
+- Postgres
+- Redis
+- API
+- background worker
+
+The web console still runs separately from `web/`.
+
+## Validation commands
+
+```powershell
+python -m pytest backend/tests/test_api.py
+cd web; npm run build
+cd ../extension; npm run build
+```
+
+Current repo status:
+
+- API smoke test passes
+- web production build passes
+- extension production build passes
+
+That means the code compiles and basic API flow works in test mode. It does not mean the research quality or live-provider behavior is production ready.
+
+## Environment variables
+
+### Required for local demo
+
+- `JWT_SECRET`
+
+Everything else can be empty if you are okay with demo/synthetic mode.
+
+### Optional integrations
+
+- `PERPLEXITY_API_KEY`
+- `PERPLEXITY_API_BASE`
+- `PERPLEXITY_QUICK_PRESET`
+- `PERPLEXITY_DEEP_PRESET`
+- `HUBSPOT_ACCESS_TOKEN`
+
+## Why it currently feels broken
+
+The main problem is not compile failure. The main problem is that the product promise is ahead of the real enrichment pipeline.
+
+### Specific reasons
+
+- The extension and UI work, but the backend often returns synthetic research instead of live evidence.
+- Deep research is better than before, but source-to-claim mapping is still fairly shallow.
+- Contact confidence tiers exist in the model, but Perplexity alone is not a full contact enrichment system.
+- Structured-output failures from Perplexity still need stronger retry and fallback logic for production use.
+- Workspace settings imply host controls, but the extension still captures from generic `http` and `https` pages.
+- HubSpot sync is too shallow for real sales ops workflows.
+
+## Recommended improvement roadmap
+
+### 1. Harden the Perplexity research layer
+
+Target files:
+
+- `backend/app/services/providers.py`
+- `backend/app/services/lookup_engine.py`
+
+Do this first:
+
+- improve prompts and schemas for candidate resolution
+- add retries and better error classification for Perplexity failures
+- improve source extraction so findings map more cleanly to returned search results
+- persist richer source metadata from Perplexity responses
+- make the quick brief more deterministic across repeated runs
+
+### 2. Make the deep dossier genuinely useful
+
+Target files:
+
+- `backend/app/services/jobs.py`
+- `backend/app/services/lookup_engine.py`
+
+Needed changes:
+
+- gather additional sources specifically for the selected candidate
+- synthesize timeline, recent activity, priorities, pain points, and outreach angles from evidence
+- attach more explicit provenance to every nontrivial claim
+- preserve quick brief output while deep research is running
+
+### 3. Enforce supported hosts in the extension
+
+Target files:
+
+- `extension/public/manifest.json`
+- `extension/public/content.js`
+- `extension/src/popup.tsx`
+
+Needed changes:
+
+- block unsupported pages clearly
+- use workspace host settings instead of free capture on all pages
+- improve selection validation so partial names and noisy text are rejected earlier
+
+### 4. Harden HubSpot sync
+
+Target files:
+
+- `backend/app/services/hubspot.py`
+- `backend/app/api/routes/settings.py`
+
+Needed changes:
+
+- support owner assignment from workspace settings
+- create note and task associations properly when email is missing
+- store sync errors and partial failures
+- prevent inferred contacts from syncing unless explicitly allowed
+
+### 5. Add observability and real failure reporting
+
+Needed changes:
+
+- structured logs for every provider call
+- provider latency and error tracking
+- explicit `last_error` updates in lookup records
+- admin/debug view in the web console
+
+### 6. Expand test coverage
+
+Add tests for:
+
+- ambiguous name resolution
+- provider outages
+- host restriction enforcement
+- HubSpot sync branches
+- extension selection edge cases
+- queued deep jobs with Redis/RQ
+
+## Troubleshooting
+
+### Sign-in or fetch failures
+
+Check:
+
+- API is running at `http://127.0.0.1:8000`
+- web is running at `http://127.0.0.1:3000`
+- extension has been reloaded after a rebuild
+- `.env` values match the local ports
+
+### Extension shows no selection
+
+- highlight text first
+- use `Refresh selection` in the popup
+- test on a normal `http` or `https` page
+- confirm the selected text is actually a name, not an entire paragraph
+
+### Data looks fake or repetitive
+
+That is expected in demo mode when `PERPLEXITY_API_KEY` is missing or when the app falls back to synthetic data.
+
+## Short verdict
+
+This repo is a solid beta shell with a usable workflow:
+
+- capture
+- resolve
+- enrich
+- deepen
+- sync
+
+What it does not have yet is a fully hardened production research engine. The main gap now is reliability and evidence quality, not missing UI.

@@ -36,14 +36,15 @@ def ensure_env_file() -> None:
 def validate_environment() -> list[str]:
     errors: list[str] = []
     python_path = venv_python()
+    npm_install = f"{npm_executable()} install"
     if not python_path.exists():
         errors.append(f"Missing virtualenv Python at {python_path}")
     if shutil.which(npm_executable()) is None:
         errors.append(f"Could not find {npm_executable()} on PATH")
     if not (ROOT / "web" / "node_modules").exists():
-        errors.append("Missing web/node_modules. Run `cd web && npm.cmd install` first.")
+        errors.append(f"Missing web/node_modules. Run `cd web && {npm_install}` first.")
     if not (ROOT / "extension" / "node_modules").exists():
-        errors.append("Missing extension/node_modules. Run `cd extension && npm.cmd install` first.")
+        errors.append(f"Missing extension/node_modules. Run `cd extension && {npm_install}` first.")
     return errors
 
 

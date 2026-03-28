@@ -111,11 +111,16 @@ If you want a stronger production product, the next engineering step is to harde
 
 Use `127.0.0.1` consistently for local development. The repo has had `localhost` versus `127.0.0.1` mismatches before, and those can cause browser fetch and CORS issues.
 
-## One-command startup on Windows
+## One-command startup
 
 After the first-time installs are done, you can start the local stack with one command instead of three terminals:
 
-- `start-dev.cmd`
+- Windows: `start-dev.cmd`
+- Linux: `./start.sh`
+
+If needed on Linux, make it executable first:
+
+- `chmod +x start.sh`
 
 That launcher starts:
 
@@ -125,8 +130,10 @@ That launcher starts:
 
 Helpful options:
 
-- `start-dev.cmd --check`
-- `start-dev.cmd --skip-extension`
+- Windows: `start-dev.cmd --check`
+- Linux: `./start.sh --check`
+- Windows: `start-dev.cmd --skip-extension`
+- Linux: `./start.sh --skip-extension`
 
 ### Prerequisites
 

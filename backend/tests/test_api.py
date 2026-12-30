@@ -133,7 +133,7 @@ def test_quick_failure_marks_lookup_failed(monkeypatch) -> None:
     detail = client.get(f"/v1/lookups/{lookup_id}", headers=headers)
     assert detail.status_code == 200
     assert detail.json()["quick_status"] == "failed"
-    assert detail.json()["last_error"] == "quick brief failed"
+    assert detail.json()["last_error"] == "Research failed. Please retry."
 
 
 def test_inline_deepen_failure_returns_failed_status(monkeypatch) -> None:
@@ -168,4 +168,4 @@ def test_inline_deepen_failure_returns_failed_status(monkeypatch) -> None:
     detail = client.get(f"/v1/lookups/{lookup_id}", headers=headers)
     assert detail.status_code == 200
     assert detail.json()["deep_status"] == "failed"
-    assert detail.json()["last_error"] == "deep failed"
+    assert detail.json()["last_error"] == "Research failed. Please retry."

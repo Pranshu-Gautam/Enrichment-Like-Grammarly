@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
+from uuid import uuid4
+from sqlalchemy import update
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlmodel import Session, select
@@ -12,6 +14,8 @@ from app.schemas import (
     CandidateRead,
     ContactMethodRead,
     CRMExportRead,
+    ResearchFindingRead,
+    SourceDocumentRead,
     DeepenResponse,
     HubSpotSyncRequest,
     HubSpotSyncResponse,
@@ -24,6 +28,8 @@ from app.schemas import (
 from app.services.hubspot import sync_lookup_to_hubspot
 from app.services.lookup_engine import resolve_lookup, run_quick_enrichment
 from app.services.queue import enqueue_deep_research
+from app.services.jobs import public_error
+from app.services.evidence import match_claims
 from app.services.trust import ResearchModeError, contact_tier, lookup_source_mode, require_matching_mode, source_mode
 
 
@@ -34,6 +40,11 @@ def _get_lookup_for_user(session: Session, lookup_id: str, user: User) -> Lookup
     lookup = session.get(Lookup, lookup_id)
     if not lookup or lookup.workspace_id != user.workspace_id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Lookup not found")
+    timestamp = lookup.updated_at.replace(tzinfo=timezone.utc) if lookup.updated_at.tzinfo is None else lookup.updated_at
+    if lookup.deep_status in {"queued", "running"} and datetime.now(timezone.utc) - timestamp > timedelta(minutes=6):
+        session.execute(update(Lookup).where(Lookup.id == lookup.id, Lookup.deep_job_id == lookup.deep_job_id, Lookup.deep_status.in_(["queued", "running"])).values(deep_status="failed", deep_job_id=None, last_error="Research job expired. Retry to start a new job."))
+        session.commit()
+        session.refresh(lookup)
     return lookup
 
 
@@ -62,6 +73,17 @@ def _assemble_lookup_detail(session: Session, lookup: Lookup) -> LookupDetail:
     if dossier:
         dossier["source_mode"] = "demo" if mode == "demo" else source_mode(dossier.get("source_mode"))
     export_reads = [CRMExportRead.model_validate(export) for export in sorted(exports, key=lambda row: row.created_at)]
+    claims = match_claims(brief.get("claims", []), sources, demo=mode == "demo")
+    finding_reads = []
+    for finding in findings:
+        result = ResearchFindingRead.model_validate(finding)
+        claim = next((claim for claim in claims if claim["detail"] == finding.detail), None)
+        result.citations_json = [e["source_url"] for e in claim["evidence"]] if claim else []
+        if claim:
+            result = result.model_copy(update={key: claim[key] for key in ("evidence", "evidence_status", "is_hypothesis")})
+        finding_reads.append(result)
+    metadata = {item["url"]: item for item in [*brief.get("sources_metadata", []), *dossier.get("sources_metadata", [])]}
+    source_reads = [SourceDocumentRead.model_validate(source).model_copy(update={key: metadata.get(source.url, {}).get(key) for key in ("publisher", "published_at", "retrieved_at")}) for source in sources]
     return LookupDetail(
         id=lookup.id,
         source_mode=mode,
@@ -80,8 +102,8 @@ def _assemble_lookup_detail(session: Session, lookup: Lookup) -> LookupDetail:
         updated_at=lookup.updated_at,
         candidates=[CandidateRead.model_validate(candidate) for candidate in candidates],
         contacts=contact_reads,
-        sources=sources,
-        findings=findings,
+        sources=source_reads,
+        findings=finding_reads,
         crm_exports=export_reads,
     )
 
@@ -105,11 +127,11 @@ def resolve(payload: ResolveRequest, session: Session = Depends(get_db), user: U
         candidates, auto_selected = resolve_lookup(session, lookup)
     except Exception as exc:
         lookup.resolved_status = "failed"
-        lookup.last_error = str(exc)
+        lookup.last_error = public_error(exc)
         lookup.updated_at = datetime.now(timezone.utc)
         session.add(lookup)
         session.commit()
-        raise HTTPException(status_code=exc.status_code if isinstance(exc, ResearchModeError) else status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+        raise HTTPException(status_code=exc.status_code if isinstance(exc, ResearchModeError) else status.HTTP_502_BAD_GATEWAY, detail=public_error(exc)) from exc
     selected = next((candidate for candidate in candidates if candidate.is_selected), None)
     return ResolveResponse(
         lookup_id=lookup.id,
@@ -139,10 +161,6 @@ def create_lookup(payload: StartLookupRequest, session: Session = Depends(get_db
         candidate = session.get(Candidate, lookup.selected_candidate_id)
     if not candidate:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Candidate selection required")
-    for item in candidates:
-        item.is_selected = item.id == candidate.id
-        session.add(item)
-    lookup.selected_candidate_id = candidate.id
     lookup.quick_status = "running"
     lookup.updated_at = datetime.now(timezone.utc)
     session.add(lookup)
@@ -152,11 +170,11 @@ def create_lookup(payload: StartLookupRequest, session: Session = Depends(get_db
         run_quick_enrichment(session, lookup, candidate)
     except Exception as exc:
         lookup.quick_status = "failed"
-        lookup.last_error = str(exc)
+        lookup.last_error = public_error(exc)
         lookup.updated_at = datetime.now(timezone.utc)
         session.add(lookup)
         session.commit()
-        raise HTTPException(status_code=exc.status_code if isinstance(exc, ResearchModeError) else status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+        raise HTTPException(status_code=exc.status_code if isinstance(exc, ResearchModeError) else status.HTTP_502_BAD_GATEWAY, detail=public_error(exc)) from exc
     refreshed = _get_lookup_for_user(session, lookup.id, user)
     return _assemble_lookup_detail(session, refreshed)
 
@@ -194,17 +212,22 @@ def deepen_lookup(lookup_id: str, session: Session = Depends(get_db), user: User
         require_matching_mode(session, lookup, get_settings().research_mode)
     except ResearchModeError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
-    lookup.deep_status = "queued"
-    lookup.updated_at = datetime.now(timezone.utc)
-    session.add(lookup)
+    if lookup.deep_status in {"queued", "running"}:
+        return DeepenResponse(lookup_id=lookup.id, deep_status=lookup.deep_status, job_mode="queued")
+    job_id = str(uuid4())
+    changed = session.execute(update(Lookup).where(Lookup.id == lookup.id, ~Lookup.deep_status.in_(["queued", "running"])).values(deep_status="queued", deep_job_id=job_id, last_error=None, updated_at=datetime.now(timezone.utc)))
     session.commit()
-    status_value, job_id = enqueue_deep_research(lookup.id)
+    session.refresh(lookup)
+    if not changed.rowcount:
+        return DeepenResponse(lookup_id=lookup.id, deep_status=lookup.deep_status, job_mode="queued")
+    try:
+        status_value = enqueue_deep_research(lookup.id, job_id, (lookup.quick_brief_json or {}).get("version"))
+    except Exception:
+        session.execute(update(Lookup).where(Lookup.id == lookup.id, Lookup.deep_job_id == job_id).values(deep_status="failed", last_error="Research queue unavailable. Please retry."))
+        session.commit()
+        raise HTTPException(status_code=503, detail="Research queue unavailable. Please retry.") from None
+    session.refresh(lookup)
     lookup = _get_lookup_for_user(session, lookup.id, user)
-    lookup.deep_job_id = job_id
-    if status_value == "completed":
-        lookup.deep_status = "completed"
-    session.add(lookup)
-    session.commit()
     return DeepenResponse(lookup_id=lookup.id, deep_status=lookup.deep_status, job_mode=status_value)
 
 

@@ -7,6 +7,9 @@ from sqlmodel import Session, select
 from app.models import CRMExport, Candidate, ContactMethod, Lookup, ResearchFinding, SourceDocument
 from app.services.providers import ResearchProvider
 from app.services.trust import require_matching_mode
+from app.services.evidence import source_metadata
+from uuid import uuid4
+from sqlalchemy import update
 
 
 provider = ResearchProvider()
@@ -14,6 +17,7 @@ provider = ResearchProvider()
 
 def resolve_lookup(session: Session, lookup: Lookup) -> tuple[list[Candidate], bool]:
     seeds = provider.resolve_candidates(lookup.selected_text, lookup.page_url, lookup.page_title, lookup.context_snippet)
+    seeds.sort(key=lambda seed: seed.confidence, reverse=True)
     candidates: list[Candidate] = []
     for index, seed in enumerate(seeds):
         candidate = Candidate(
@@ -24,14 +28,14 @@ def resolve_lookup(session: Session, lookup: Lookup) -> tuple[list[Candidate], b
             linkedin_url=seed.linkedin_url,
             summary=seed.summary,
             confidence=seed.confidence,
-            is_selected=index == 0 and len(seeds) == 1,
+            is_selected=False,
             provider=seed.provider,
         )
         session.add(candidate)
         candidates.append(candidate)
     lookup.quick_brief_json = {"source_mode": provider.settings.research_mode}
     lookup.resolved_status = "resolved" if seeds else "no_matches"
-    auto_selected = bool(len(seeds) == 1 or (seeds and seeds[0].confidence >= 0.86 and seeds[0].confidence - seeds[1].confidence > 0.15))
+    auto_selected = bool(seeds and seeds[0].confidence >= 0.86 and (len(seeds) == 1 or seeds[0].confidence - seeds[1].confidence > 0.15))
     if auto_selected and candidates:
         candidates[0].is_selected = True
         lookup.selected_candidate_id = candidates[0].id
@@ -83,6 +87,9 @@ def run_quick_enrichment(session: Session, lookup: Lookup, candidate: Candidate)
         lookup.context_snippet,
     )
     _clear_existing_research(session, lookup.id)
+    for item in session.exec(select(Candidate).where(Candidate.lookup_id == lookup.id)).all():
+        item.is_selected = item.id == candidate.id
+        session.add(item)
     candidate.role = quick.role or candidate.role
     candidate.company = quick.company or candidate.company
     candidate.linkedin_url = quick.linkedin_url or candidate.linkedin_url
@@ -111,6 +118,9 @@ def run_quick_enrichment(session: Session, lookup: Lookup, candidate: Candidate)
             )
         )
     lookup.quick_brief_json = {
+        "version": str(uuid4()),
+        "claims": quick.findings,
+        "sources_metadata": source_metadata(quick.sources),
         "summary": quick.summary,
         "person": {
             "full_name": candidate.full_name,
@@ -132,6 +142,7 @@ def run_quick_enrichment(session: Session, lookup: Lookup, candidate: Candidate)
     lookup.quick_status = "completed"
     lookup.deep_dossier_json = {}
     lookup.deep_status = "not_started"
+    lookup.deep_job_id = None
     lookup.last_error = None
     lookup.selected_candidate_id = candidate.id
     lookup.updated_at = datetime.now(timezone.utc)
@@ -141,7 +152,7 @@ def run_quick_enrichment(session: Session, lookup: Lookup, candidate: Candidate)
     return lookup
 
 
-def run_deep_enrichment(session: Session, lookup: Lookup) -> Lookup:
+def run_deep_enrichment(session: Session, lookup: Lookup, expected_job_id: str | None = None, expected_version: str | None = None) -> Lookup:
     require_matching_mode(session, lookup, provider.settings.research_mode)
     candidate = session.get(Candidate, lookup.selected_candidate_id) if lookup.selected_candidate_id else None
     if not candidate:
@@ -158,9 +169,23 @@ def run_deep_enrichment(session: Session, lookup: Lookup) -> Lookup:
         str((lookup.quick_brief_json or {}).get("summary") or ""),
         contacts,
     )
+    session.refresh(lookup)
+    if expected_job_id and (lookup.deep_job_id != expected_job_id or (lookup.quick_brief_json or {}).get("version") != expected_version):
+        return lookup
+    dossier = {**deep.dossier, "sources_metadata": source_metadata(deep.sources)}
+    if expected_job_id:
+        changed = session.execute(update(Lookup).where(
+            Lookup.id == lookup.id, Lookup.deep_job_id == expected_job_id,
+            Lookup.deep_status == "running",
+            Lookup.quick_brief_json["version"].as_string() == expected_version,
+        ).values(deep_dossier_json=dossier, deep_status="completed", last_error=None, updated_at=datetime.now(timezone.utc)))
+        if not changed.rowcount:
+            session.rollback()
+            session.refresh(lookup)
+            return lookup
     existing_urls = {source.url for source in session.exec(select(SourceDocument).where(SourceDocument.lookup_id == lookup.id)).all()}
     _store_sources(session, lookup.id, deep.sources, existing_urls=existing_urls)
-    lookup.deep_dossier_json = deep.dossier
+    lookup.deep_dossier_json = dossier
     lookup.deep_status = "completed"
     lookup.last_error = None
     lookup.updated_at = datetime.now(timezone.utc)

@@ -32,6 +32,29 @@ export default function LookupDetailPage() {
     void getIntegrationStatus().then((status) => setHubspotMode(status.hubspot_mode)).catch(() => setHubspotMode("unavailable"));
   }, [params?.id]);
 
+  useEffect(() => {
+    if (!lookup || !["queued", "running"].includes(lookup.deep_status)) return;
+    let active = true;
+    let timer: ReturnType<typeof setTimeout>;
+    let delay = 1000;
+    async function poll() {
+      try {
+        const next = await getLookup(lookup!.id);
+        if (!active) return;
+        setLookup(next);
+        if (!["queued", "running"].includes(next.deep_status)) return;
+        delay = Math.min(delay * 1.4, 5000);
+      } catch {
+        if (!active) return;
+        setError("Connection interrupted. Retrying research status…");
+        delay = 5000;
+      }
+      timer = setTimeout(poll, delay);
+    }
+    timer = setTimeout(poll, delay);
+    return () => { active = false; clearTimeout(timer); };
+  }, [lookup?.id, lookup?.deep_status]);
+
   async function handleDeepen() {
     if (!lookup) {
       return;
@@ -98,6 +121,7 @@ export default function LookupDetailPage() {
           <StatusBadge label={lookup.hubspot_status} />
         </div>
         {error ? <div className="status danger" style={{ marginTop: 12 }}>{error}</div> : null}
+        {lookup.last_error ? <p className="status danger" role="status">{lookup.last_error}</p> : null}
       </div>
 
       <div className="grid two">

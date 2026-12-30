@@ -6,6 +6,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, model_validator
 
 from app.services.trust import SourceMode, contact_tier, source_mode
+from app.services.evidence import Evidence
 
 
 class WorkspaceRead(BaseModel):
@@ -104,6 +105,9 @@ class SourceDocumentRead(BaseModel):
     source_type: str
     provider: str
     credibility: str
+    publisher: str | None = None
+    published_at: str | None = None
+    retrieved_at: str | None = None
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -119,6 +123,9 @@ class ResearchFindingRead(BaseModel):
     title: str
     detail: str
     citations_json: list[str]
+    evidence: list[Evidence] = Field(default_factory=list)
+    evidence_status: str = "unsupported"
+    is_hypothesis: bool = False
 
     model_config = ConfigDict(from_attributes=True)
 

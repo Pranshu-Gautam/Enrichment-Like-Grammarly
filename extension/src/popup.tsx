@@ -104,6 +104,29 @@ function App() {
     void getIntegrationStatus().then(setIntegrations).catch(() => setError("Research mode unavailable. Check the API connection."));
   }, []);
 
+  useEffect(() => {
+    if (!detail || !["queued", "running"].includes(detail.deep_status)) return;
+    let active = true;
+    let timer: ReturnType<typeof setTimeout>;
+    let delay = 1000;
+    async function poll() {
+      try {
+        const next = await getLookup(detail!.id);
+        if (!active) return;
+        setDetail(next);
+        if (!["queued", "running"].includes(next.deep_status)) return;
+        delay = Math.min(delay * 1.4, 5000);
+      } catch {
+        if (!active) return;
+        setError("Connection interrupted. Retrying research status…");
+        delay = 5000;
+      }
+      timer = setTimeout(poll, delay);
+    }
+    timer = setTimeout(poll, delay);
+    return () => { active = false; clearTimeout(timer); };
+  }, [detail?.id, detail?.deep_status]);
+
   async function handleAuthSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const formData = new FormData(event.currentTarget);

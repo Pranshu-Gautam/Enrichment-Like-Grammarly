@@ -10,10 +10,11 @@ test_directory = TemporaryDirectory(prefix="prospect-tests-")
 os.environ.update(
     DATABASE_URL=f"sqlite:///{Path(test_directory.name) / 'test.db'}",
     QUEUE_MODE="inline",
-    JWT_SECRET="test-secret",
+    JWT_SECRET="test-secret-for-isolated-tests-only-32bytes",
     RESEARCH_MODE="demo",
     PERPLEXITY_API_KEY="",
     HUBSPOT_ACCESS_TOKEN="",
+    INTEGRATION_ENCRYPTION_KEY="MtT8vW8JS4xwJ-5le_bQeYhYKbGL8aiv0Xc9OkRa8tM=",
 )
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -34,3 +35,4 @@ def isolated_integrations(monkeypatch):
 
     monkeypatch.setattr(ResearchProvider, "_perplexity_structured", unexpected_call)
     monkeypatch.setattr(hubspot, "_upsert_hubspot_contact", unexpected_call)
+    monkeypatch.setattr(hubspot, "_create_hubspot_note", unexpected_call)

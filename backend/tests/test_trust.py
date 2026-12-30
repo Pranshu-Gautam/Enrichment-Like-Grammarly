@@ -167,6 +167,7 @@ def test_demo_never_calls_providers_or_live_crm(monkeypatch, configured):
 def test_demo_record_stays_preview_after_switching_to_live(monkeypatch):
     headers = auth_headers()
     quick = enrich(headers)
+    assert client.put("/v1/settings/workspace", headers=headers, json={"sync_inferred_contacts": True}).status_code == 200
     stub_live(monkeypatch)
     monkeypatch.setattr(get_settings(), "hubspot_access_token", "present-but-unused")
     response = client.post(f"/v1/lookups/{quick['id']}/hubspot-sync", headers=headers, json={"include_inferred": True})
@@ -198,11 +199,18 @@ def test_live_crm_uses_returned_result_and_excludes_unverified(monkeypatch):
     monkeypatch.setattr(hubspot, "_upsert_hubspot_contact", upsert)
     headers = auth_headers()
     quick = enrich(headers)
+    assert client.put("/v1/settings/hubspot", headers=headers, json={"access_token": "test-crm-key"}).status_code == 204
+    monkeypatch.setattr(hubspot, "_create_hubspot_note", lambda *args: {"id": "note-123"})
+    with Session(engine) as session:
+        contact = session.exec(select(ContactMethod).where(ContactMethod.lookup_id == quick["id"], ContactMethod.kind == "email")).first()
+        contact.confidence_tier = "provider-sourced"
+        session.add(contact)
+        session.commit()
     response = client.post(f"/v1/lookups/{quick['id']}/hubspot-sync", headers=headers, json={})
     assert response.status_code == 200
     assert response.json()["lookup_status"] == "completed"
     assert response.json()["export"]["external_object_id"] == "contact-123"
-    assert calls[0]["properties"]["email"] == ""
+    assert calls[0]["properties"]["email"] == "unknown@acme.test"
     assert calls[0]["properties"]["website"] == "https://acme.test"
 
 

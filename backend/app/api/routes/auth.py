@@ -31,6 +31,7 @@ def register(payload: RegisterRequest, session: Session = Depends(get_db)) -> To
         hashed_password=hash_password(payload.password),
     )
     session.add(workspace)
+    session.flush()
     session.add(user)
     session.commit()
     session.refresh(workspace)

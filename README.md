@@ -1,402 +1,114 @@
 # Instant Prospect Lookup
 
-Chrome extension plus web console for sales reps who want to highlight a person's name on LinkedIn or a company page and get a quick prospect brief, deeper dossier, and optional HubSpot sync.
+[![Tests and builds](https://github.com/Pranshu-Gautam/Enrichment-Like-Grammarly/actions/workflows/ci.yml/badge.svg)](https://github.com/Pranshu-Gautam/Enrichment-Like-Grammarly/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-087c68.svg)](LICENSE)
 
-This repository is a working beta, not a finished production product. The UI, API, extension, and data model are in place, but a meaningful part of the research stack is still synthetic or stubbed.
+An open-source sales research assistant. Highlight a person on an enabled website, open a persistent browser panel, confirm the match, inspect the evidence, and prepare a CRM handoff without losing your place.
 
-## Explicit research modes and trust labels
+**Status: beta.** Demo mode works without paid API keys. Live research uses Perplexity. Provider output is not independently verified; a citation excerpt matching a retrieved snippet is evidence to inspect, not proof that a claim is true. Do not treat generated email patterns or outreach hypotheses as facts.
 
-Set `RESEARCH_MODE=demo` or `RESEARCH_MODE=live` on the API **and worker**, then restart both. The default is `live`; `.env.example` explicitly selects `demo` for local evaluation. Existing `.env` files must choose a mode explicitly if demo behavior is desired.
+![Demo research workspace](docs/images/workspace.png)
 
-| Configuration | Research | HubSpot action |
-| --- | --- | --- |
-| `RESEARCH_MODE=demo` | Labeled synthetic examples; no research-provider calls, even if a key exists | Demo preview only; no external writes, even if a token exists |
-| `RESEARCH_MODE=live` with a research key | Perplexity output, labeled as not independently verified | Live export requires a HubSpot token and a live lookup |
-| `RESEARCH_MODE=live` without a research key | Clear HTTP 503; no synthetic fallback | Existing live lookups still require a HubSpot token |
-| Demo lookup opened after switching to live | Remains demo | Preview only; it cannot be exported live |
-| Saved lookup with unknown provenance | Shown as unknown | Export blocked; start a new lookup |
+## What you can do
 
-Empty live candidate results return `no_matches`. Provider errors are errors, never demo results. Quick/deep enrichment cannot mix records from different modes; start a new lookup after switching modes. Mode metadata is stored in the existing result JSON, so this change does not require a database schema migration.
+- Research from a Chrome side panel, context menu, keyboard shortcut, or manual web form.
+- Opt into a small selection action on individual sites; broad persistent access is optional.
+- Confirm ambiguous matches and reject the wrong person.
+- Read quick briefs, source-matched findings, full dossiers, and visibly labeled hypotheses.
+- Keep research running in Redis/RQ, reopen the panel, and see terminal status automatically.
+- Search and page through saved research, copy briefs, and edit outreach starters.
+- Preview CRM fields, use a workspace-specific encrypted HubSpot connection, and attach notes to the intended contact.
+- Delete saved research and local export history. Deleting local records does not delete HubSpot data.
 
-Contact labels are `provider-sourced`, `inferred`, `unverified`, or `demo`. Provider-sourced means returned by the research provider; it is not independent verification. Missing/unrecognized confidence and historical `verified` labels become unverified. Synthetic contacts always display as demo. The current pipeline has no independent contact verifier and does not issue verified labels. Source credibility is unassessed, rather than inferred from HTTPS. Live research no longer fabricates profile slugs or generates email patterns from arbitrary search-result domains.
+## Run the demo locally
 
-Older synthetic records and old completed demo exports are interpreted conservatively when read, without rewriting stored history. Their display labels and summary counts are corrected, and CRM export checks use the same trust rules. Claims still need the claim-specific evidence work described in the roadmap below.
+Requires Python 3.12+, Node 22+, and Chrome 116+. The automated checks run on Python 3.12 and Node 22. From a checkout:
 
-## What exists today
-
-- `backend/`
-  - FastAPI API
-  - SQLModel persistence
-  - auth, lookup orchestration, workspace settings, deep-job queue wiring, HubSpot sync endpoint
-- `web/`
-  - Next.js team console
-  - auth flow, lookup history, lookup detail, settings page
-- `extension/`
-  - Chrome MV3 popup
-  - selection capture, candidate resolution flow, quick brief, deepen action, HubSpot sync action
-
-## Current product status
-
-The app builds and the automated API smoke test passes, but the product is only partially real:
-
-- Candidate resolution, quick research, and deep dossier generation now run through Perplexity when `PERPLEXITY_API_KEY` is configured.
-- Explicit demo mode returns labeled synthetic data. Missing credentials in live mode cause an error.
-- Contact data is still limited because the app is intentionally not using a dedicated contact database in this version.
-- Workspace host restrictions exist in settings, but they are not enforced by the extension yet.
-- HubSpot actions preview in demo mode and for saved demo records. Live sync requires a token and performs a limited contact upsert.
-
-If you want a stronger production product, the next engineering step is to harden the Perplexity-backed pipeline and improve source mapping, failure handling, and contact quality.
-
-## Architecture
-
-### Backend
-
-- Entry point: `backend/app/main.py`
-- Routes:
-  - `backend/app/api/routes/auth.py`
-  - `backend/app/api/routes/lookups.py`
-  - `backend/app/api/routes/settings.py`
-  - `backend/app/api/routes/health.py`
-- Core services:
-  - `backend/app/services/providers.py`
-  - `backend/app/services/lookup_engine.py`
-  - `backend/app/services/hubspot.py`
-  - `backend/app/services/queue.py`
-  - `backend/app/services/jobs.py`
-- Persistence:
-  - `backend/app/models.py`
-  - `backend/app/db.py`
-
-### Web console
-
-- App router pages:
-  - `web/app/page.tsx`
-  - `web/app/lookups/page.tsx`
-  - `web/app/lookups/[id]/page.tsx`
-  - `web/app/settings/page.tsx`
-- Shared client API:
-  - `web/lib/api.ts`
-
-### Chrome extension
-
-- Manifest:
-  - `extension/public/manifest.json`
-- Popup:
-  - `extension/src/popup.tsx`
-- Page capture:
-  - `extension/public/content.js`
-- Extension API client:
-  - `extension/src/lib/api.ts`
-
-## Current flow
-
-1. Rep highlights a name on a page.
-2. Extension captures:
-   - selected text
-   - page URL
-   - page title
-   - a bounded surrounding snippet
-3. Extension calls `POST /v1/lookups/resolve`.
-4. Backend creates a lookup and returns one candidate or several ranked candidates.
-5. Extension or web console calls `POST /v1/lookups`.
-6. Backend stores sources, contacts, findings, and a quick brief.
-7. User can call `POST /v1/lookups/{id}/deepen`.
-8. User can call `POST /v1/lookups/{id}/hubspot-sync`.
-
-## What is real vs synthetic
-
-### Real
-
-- auth and workspace isolation
-- lookup persistence
-- candidate and lookup records
-- quick/deep/hubspot status tracking
-- extension capture and popup workflow
-- web console history and detail views
-- queue wiring for inline or Redis/RQ execution
-
-### Synthetic or incomplete
-
-- person resolution quality
-- web research quality
-- deep dossier quality
-- contact enrichment quality
-- source citation quality
-- enforcement of supported host patterns
-- full HubSpot object association workflow
-
-## Local development
-
-Use `127.0.0.1` consistently for local development. The repo has had `localhost` versus `127.0.0.1` mismatches before, and those can cause browser fetch and CORS issues.
-
-## One-command startup on Windows
-
-After the first-time installs are done, you can start the local stack with one command instead of three terminals:
-
-- `start-dev.cmd`
-
-That launcher starts:
-
-- the FastAPI backend
-- the Next.js web app
-- the extension build watcher
-
-Helpful options:
-
-- `start-dev.cmd --check`
-- `start-dev.cmd --skip-extension`
-
-### Prerequisites
-
-- Python 3.12+
-- Node 20+
-- Chrome
-- Optional: Docker Desktop
-- Optional: Redis and Postgres if you want queued jobs instead of inline SQLite mode
-
-### 1. Configure environment
-
-```powershell
-Copy-Item .env.example .env
+```bash
+python3.12 -m venv .venv
+.venv/bin/python -m pip install -r backend/requirements.txt
+.venv/bin/python scripts/configure.py
+npm ci --prefix web
+npm ci --prefix extension
+.venv/bin/python scripts/dev.py
 ```
 
-Default local values use:
+On Windows, use `py -3.12 -m venv .venv`, `.venv\Scripts\python.exe` in place of `.venv/bin/python`, then `start-dev.cmd`. The launcher starts the API, web console and extension watcher, and stops its child processes on exit.
 
-- API: `http://127.0.0.1:8000`
-- web: `http://127.0.0.1:3000`
-- database: local SQLite file `prospect_lookup.db`
-- queue mode: `inline`
+Open [the console](http://127.0.0.1:3000), create a workspace, and keep `127.0.0.1` consistent across local URLs. `scripts/configure.py` creates a demo `.env` with random local secrets and preserves an existing file.
 
-### 2. Start the backend
+To load the extension:
 
-```powershell
-python -m venv .venv
-.venv\Scripts\Activate.ps1
-pip install -r backend/requirements.txt
-python -m uvicorn app.main:app --reload --app-dir backend --host 127.0.0.1 --port 8000
-```
+1. Run `npm run build --prefix extension`.
+2. Open `chrome://extensions`, enable Developer mode, and choose **Load unpacked → extension/dist**.
+3. Open its toolbar action to show the side panel, sign in, and highlight a name on an enabled site.
+4. Use **Refresh selection**, the selection context menu, or **Alt+Shift+P**. For the floating action, choose **Enable selection button on this site** and grant that site's permission.
 
-Health check:
+Only `linkedin.com` is enabled initially. Add concrete company hostnames in workspace Settings; a rule includes that host and subdomains. Workspace policy and browser permission must both allow the site. Selections are tied to the tab and URL and expire after five minutes. Input/editable-field selections are ignored. Research is sent only after a deliberate research action.
 
-```powershell
-Invoke-WebRequest http://127.0.0.1:8000/v1/health
-```
+The extension defaults to the local API. Use its **API server** setting to connect to another HTTPS deployment and approve access to that origin. Workspace owners connect HubSpot in the web console's Settings.
 
-### 3. Start the web console
+## Run the complete Docker stack
 
-```powershell
-cd web
-npm install
-npm run dev -- --hostname 127.0.0.1 --port 3000
-```
+After creating `.env` as above:
 
-Open:
-
-- `http://127.0.0.1:3000`
-
-### 4. Build and load the extension
-
-```powershell
-cd extension
-npm install
-npm run build
-```
-
-In Chrome:
-
-1. Open `chrome://extensions`
-2. Enable Developer mode
-3. Click `Load unpacked`
-4. Select `extension/dist`
-
-## Docker mode
-
-```powershell
+```bash
 docker compose up --build
 ```
 
-This starts:
+This runs Postgres, Redis, the API, worker, and web console, with health checks and migrations. Only the API and web ports are exposed, bound to loopback. The database password comes from the generated `.env`. For a hosted deployment, read [deployment guidance](docs/DEPLOYMENT.md); the compose file is a local-development setup.
 
-- Postgres
-- Redis
-- API
-- background worker
+## Demo and live modes
 
-The web console still runs separately from `web/`.
+| Mode | Research | CRM handoff |
+| --- | --- | --- |
+| `RESEARCH_MODE=demo` | Clearly labeled synthetic examples; no provider calls, even if a key exists | Preview only, even if a workspace token exists |
+| `RESEARCH_MODE=live` | Requires `PERPLEXITY_API_KEY`; missing credentials return an error and empty matches stay empty | Requires that workspace's HubSpot connection |
+| Saved demo record after changing to live | Remains demo | Preview only |
+| Unknown saved provenance | Marked unknown | Export blocked |
 
-## Validation commands
+The default is live; `.env.example` explicitly opts into demo. Set the same mode on API and worker and restart after changing it. Never commit `.env`.
 
-```powershell
-python -m pytest backend/tests/test_api.py
-cd web; npm run build
-cd ../extension; npm run build
-```
+Contact labels mean:
 
-Current repo status:
+- **Provider-sourced:** returned by the research provider; not independently verified.
+- **Inferred:** a hypothesis or pattern, excluded from exports unless both workspace policy and the request permit it.
+- **Unverified:** missing or unsupported confidence. Historical `verified` labels are downgraded.
+- **Demo:** synthetic data. Never eligible for live CRM writes.
 
-- API smoke test passes
-- web production build passes
-- extension production build passes
+Sources show retrieval/publication metadata when available. **Snippet matched** means the claim supplied an exact excerpt found in a returned source snippet. Unsupported statements and hypotheses remain visible as such. Independent identity/contact verification and exhaustive research-quality evaluation are not provided.
 
-That means the code compiles and basic API flow works in test mode. It does not mean the research quality or live-provider behavior is production ready.
+## Connect live services
 
-## Environment variables
+Set `RESEARCH_MODE=live` and `PERPLEXITY_API_KEY`. The adapter uses Perplexity's Responses-compatible Agent API with schema validation, bounded retries and output budgets. Provider presets/base URL are configurable in `.env.example`.
 
-### Required for local demo
+For HubSpot, generate an encryption key through `scripts/configure.py` or `Fernet.generate_key()`, preserve it with your backups, and save the workspace private-app token in **Settings**. Use contact read/write and notes write scopes. A server-wide `HUBSPOT_ACCESS_TOKEN` is intentionally not used for live exports.
 
-- `JWT_SECRET`
-- `RESEARCH_MODE=demo` (explicit opt-in)
+Review fields before confirming. When there is no eligible email, specify an existing HubSpot contact ID to attach a note; the app does not create unattached notes or guess a contact. Notes include a timestamp and contact association. Repeating an identical export returns the saved operation rather than creating duplicate notes. A partial/uncertain external write requires review in HubSpot; automatic replay is blocked. Rotate or disconnect credentials through Settings.
 
-Provider and CRM credentials can be empty in explicit demo mode.
-
-### Optional integrations
-
-- `PERPLEXITY_API_KEY`
-- `PERPLEXITY_API_BASE`
-- `PERPLEXITY_QUICK_PRESET`
-- `PERPLEXITY_DEEP_PRESET`
-- `HUBSPOT_ACCESS_TOKEN`
-
-`PERPLEXITY_API_KEY` is required for live research; `HUBSPOT_ACCESS_TOKEN` is required for live CRM writes. Supplying keys does not change `RESEARCH_MODE`.
-
-## Why it currently feels broken
-
-The main problem is not compile failure. The main problem is that the product promise is ahead of the real enrichment pipeline.
-
-### Specific reasons
-
-- Demo mode deliberately returns synthetic research; live mode must be configured separately.
-- Deep research is better than before, but source-to-claim mapping is still fairly shallow.
-- Contact confidence tiers exist in the model, but Perplexity alone is not a full contact enrichment system.
-- Structured-output failures from Perplexity still need stronger retry and fallback logic for production use.
-- Workspace settings imply host controls, but the extension still captures from generic `http` and `https` pages.
-- HubSpot sync is too shallow for real sales ops workflows.
-
-## Recommended improvement roadmap
-
-### 1. Harden the Perplexity research layer
-
-Target files:
-
-- `backend/app/services/providers.py`
-- `backend/app/services/lookup_engine.py`
-
-Do this first:
-
-- improve prompts and schemas for candidate resolution
-- add retries and better error classification for Perplexity failures
-- improve source extraction so findings map more cleanly to returned search results
-- persist richer source metadata from Perplexity responses
-- make the quick brief more deterministic across repeated runs
-
-### 2. Make the deep dossier genuinely useful
-
-Target files:
-
-- `backend/app/services/jobs.py`
-- `backend/app/services/lookup_engine.py`
-
-Needed changes:
-
-- gather additional sources specifically for the selected candidate
-- synthesize timeline, recent activity, priorities, pain points, and outreach angles from evidence
-- attach more explicit provenance to every nontrivial claim
-- preserve quick brief output while deep research is running
-
-### 3. Enforce supported hosts in the extension
-
-Target files:
-
-- `extension/public/manifest.json`
-- `extension/public/content.js`
-- `extension/src/popup.tsx`
-
-Needed changes:
-
-- block unsupported pages clearly
-- use workspace host settings instead of free capture on all pages
-- improve selection validation so partial names and noisy text are rejected earlier
-
-### 4. Harden HubSpot sync
-
-Target files:
-
-- `backend/app/services/hubspot.py`
-- `backend/app/api/routes/settings.py`
-
-Needed changes:
-
-- support owner assignment from workspace settings
-- create note and task associations properly when email is missing
-- store sync errors and partial failures
-- prevent inferred contacts from syncing unless explicitly allowed
-
-### 5. Add observability and real failure reporting
-
-Needed changes:
-
-- structured logs for every provider call
-- provider latency and error tracking
-- explicit `last_error` updates in lookup records
-- admin/debug view in the web console
-
-### 6. Expand test coverage
-
-Add tests for:
-
-- ambiguous name resolution
-- provider outages
-- host restriction enforcement
-- HubSpot sync branches
-- extension selection edge cases
-- queued deep jobs with Redis/RQ
-
-## Troubleshooting
-
-### Sign-in or fetch failures
-
-Check:
-
-- API is running at `http://127.0.0.1:8000`
-- web is running at `http://127.0.0.1:3000`
-- extension has been reloaded after a rebuild
-- `.env` values match the local ports
-
-### Extension shows no selection
-
-- highlight text first
-- use `Refresh selection` in the popup
-- test on a normal `http` or `https` page
-- confirm the selected text is actually a name, not an entire paragraph
-
-### Data looks fake or repetitive
-
-That is expected only in explicitly selected demo mode. Live mode does not fall back to synthetic data.
-
-## Trust regression tests
-
-Use Python 3.12 for the pinned backend dependencies. From the repository root:
+## Validate changes
 
 ```bash
-python -m pytest backend/tests -q
+.venv/bin/python -m pytest backend/tests -q
+npm ci --prefix web
+npm ci --prefix extension
 cd web
-npm ci
-npx playwright install chromium
-# Install extension dependencies once before running the browser suite:
-npm --prefix ../extension ci
+npx playwright install --with-deps chromium
 npm run test:trust
 ```
 
-The browser command builds both clients (including extension TypeScript checks), then tests console mode notices, unverified labels, unknown-mode blocking, empty candidate results, and the compiled popup's CRM preview status. Browser tests stub API responses and Chrome storage APIs; they do not replace manually loading the packaged extension in Chrome. Backend tests use an isolated temporary database and stub external services, including successful live provider/CRM responses, so no real CRM writes or paid research requests occur in tests.
+The browser command builds both clients, type-checks the extension, tests the console and compiled panel, and loads the packaged extension in Chromium. Tests stub research/CRM services. They do not consume paid research or write to a real CRM.
 
-## Short verdict
+Set `REDIS_TEST_URL` to a **dedicated** Redis test database and `POSTGRES_TEST_URL` to an **empty dedicated** Postgres database to run the real queue/migration integration tests. CI supplies both. Never point those variables at production data.
 
-This repo is a solid beta shell with a usable workflow:
+```bash
+npm audit --prefix web
+npm audit --prefix extension
+uv tool run pip-audit -r backend/requirements.txt
+```
 
-- capture
-- resolve
-- enrich
-- deepen
-- sync
+## Architecture and contribution
 
-What it does not have yet is a fully hardened production research engine. The main gap now is reliability and evidence quality, not missing UI.
+FastAPI/SQLModel API (`backend/`), Next.js console (`web/`), React/Vite MV3 extension (`extension/`), Postgres or SQLite, and inline or Redis/RQ jobs. Claim matching is in `services/evidence.py`; shared trust rules are in `services/trust.py`; tokens are encrypted in `services/integrations.py`. Versioned Alembic migrations live in `backend/migrations/`.
+
+Read [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md), and the [research evaluation guide](docs/EVALUATION.md). Code is licensed under [MIT](LICENSE). Third-party services, datasets, and dependencies retain their own licenses and terms.

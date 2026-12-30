@@ -32,6 +32,7 @@ async function mockApi(page: Page, mode: Mode, options: { ready?: boolean; empty
     if (path === "/v1/settings/integrations") response = { research_mode: mode, research_ready: options.ready ?? true, hubspot_mode: mode === "demo" ? "demo" : "live", perplexity: mode === "live", hubspot: true, queue_mode: "inline" };
     else if (path === "/v1/lookups/resolve") response = { lookup_id: record.id, source_mode: mode, auto_selected: !options.empty, candidates: options.empty ? [] : [{ id: "candidate-1", full_name: "John Smith", confidence: 0.9, provider: mode === "demo" ? "synthetic" : "perplexity" }], selected_candidate: options.empty ? null : { id: "candidate-1" } };
     else if (path.endsWith("/hubspot-sync")) { record.hubspot_status = "demo"; response = { lookup_status: "demo" }; }
+    else if (path.endsWith("/hubspot-preview")) response = { properties: { firstname: "John", company: "Acme" }, notes: { summary: "A prospect brief." }, requires_contact_id: false };
     else if (path === "/v1/lookups" && method === "GET") response = [record];
     else if (path === "/v1/lookups" || path === "/v1/lookups/lookup-1") response = record;
     else throw new Error(`Unexpected API request: ${method} ${path}`);
@@ -149,4 +150,25 @@ test("popup manifest requests persistent site access only as optional permission
   expect(manifest.host_permissions).not.toContain("https://*/*");
   expect(manifest.content_scripts).toBeUndefined();
   expect(manifest.permissions).toContain("sidePanel");
+});
+
+test("live CRM handoff requires reviewing fields before any write", async ({ page }) => {
+  const calls = await mockApi(page, "live");
+  await page.goto("/lookups/lookup-1");
+  await page.getByRole("button", { name: "Sync to HubSpot" }).click();
+  await expect(page.getByText("Review the CRM handoff")).toBeVisible();
+  expect(calls).not.toContain("POST /v1/lookups/lookup-1/hubspot-sync");
+  await page.getByRole("button", { name: "Confirm HubSpot export" }).click();
+  await expect(page.getByText("demo / preview", { exact: true })).toBeVisible();
+});
+
+test("panel live export also requires an explicit confirmation", async ({ page }) => {
+  const calls = await mockApi(page, "live");
+  await openPopup(page);
+  await page.getByRole("button", { name: "Resolve prospect" }).click();
+  await page.getByRole("button", { name: "Review HubSpot export" }).click();
+  await expect(page.getByText("Review CRM fields")).toBeVisible();
+  expect(calls).not.toContain("POST /v1/lookups/lookup-1/hubspot-sync");
+  await page.getByRole("button", { name: "Confirm HubSpot export" }).click();
+  await expect(page.getByText("demo preview — nothing sent", { exact: true })).toBeVisible();
 });

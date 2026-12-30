@@ -1,7 +1,7 @@
 "use client";
 
 import { FormEvent, useEffect, useState } from "react";
-import { getIntegrationStatus, getWorkspaceSettings, IntegrationStatus, updateWorkspaceSettings, WorkspaceSettings } from "../../lib/api";
+import { connectHubSpot, disconnectHubSpot, getIntegrationStatus, getWorkspaceSettings, IntegrationStatus, updateWorkspaceSettings, WorkspaceSettings } from "../../lib/api";
 import { StatusBadge } from "../../components/status-badge";
 
 const DEFAULT_SETTINGS: WorkspaceSettings = {
@@ -15,6 +15,7 @@ export default function SettingsPage() {
   const [integrations, setIntegrations] = useState<IntegrationStatus | null>(null);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
+  const [crmToken, setCrmToken] = useState("");
 
   useEffect(() => {
     void (async () => {
@@ -90,6 +91,12 @@ export default function SettingsPage() {
           <h3>Integration readiness</h3>
           <p className="muted">Demo mode must be explicitly enabled on the server. Live research and CRM sync require their respective credentials.</p>
         </div>
+        <form className="form" onSubmit={async event => { event.preventDefault(); try { await connectHubSpot(crmToken); setCrmToken(""); setIntegrations(await getIntegrationStatus()); setMessage("Workspace HubSpot connection saved."); setError(""); } catch (failure) { setError(failure instanceof Error ? failure.message : "Connection failed."); } }}>
+          <label>HubSpot private app token<input type="password" autoComplete="off" value={crmToken} onChange={event => setCrmToken(event.target.value)} minLength={8} required /></label>
+          <p className="muted">Workspace owners can connect a private app with contact read/write and notes write access. The server encrypts the token and never returns it to clients. Demo mode still makes no CRM writes.</p>
+          <button className="btn" type="submit">Save workspace connection</button>
+          {integrations?.hubspot ? <button className="btn secondary" type="button" onClick={async () => { try { await disconnectHubSpot(); setIntegrations(await getIntegrationStatus()); } catch (failure) { setError(failure instanceof Error ? failure.message : "Disconnect failed."); } }}>Disconnect HubSpot</button> : null}
+        </form>
         {integrations ? (
           <div className="list">
             {Object.entries(integrations).map(([key, value]) => (

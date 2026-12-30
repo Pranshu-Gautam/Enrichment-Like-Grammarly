@@ -33,6 +33,7 @@ def resolve_lookup(session: Session, lookup: Lookup) -> tuple[list[Candidate], b
         )
         session.add(candidate)
         candidates.append(candidate)
+    session.flush()
     lookup.quick_brief_json = {"source_mode": provider.settings.research_mode}
     lookup.resolved_status = "resolved" if seeds else "no_matches"
     auto_selected = bool(seeds and seeds[0].confidence >= 0.86 and (len(seeds) == 1 or seeds[0].confidence - seeds[1].confidence > 0.15))
@@ -143,6 +144,7 @@ def run_quick_enrichment(session: Session, lookup: Lookup, candidate: Candidate)
     lookup.deep_dossier_json = {}
     lookup.deep_status = "not_started"
     lookup.deep_job_id = None
+    lookup.hubspot_status = "not_started"
     lookup.last_error = None
     lookup.selected_candidate_id = candidate.id
     lookup.updated_at = datetime.now(timezone.utc)

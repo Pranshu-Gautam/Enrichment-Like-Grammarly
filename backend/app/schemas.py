@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, model_validator, field_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, model_validator, field_validator, SecretStr
 from app.services.hosts import normalize_host_rule
 
 from app.services.trust import SourceMode, contact_tier, source_mode
@@ -36,15 +36,15 @@ class TokenResponse(BaseModel):
 
 
 class RegisterRequest(BaseModel):
-    workspace_name: str = Field(min_length=2)
-    full_name: str = Field(min_length=2)
+    workspace_name: str = Field(min_length=2, max_length=120)
+    full_name: str = Field(min_length=2, max_length=160)
     email: EmailStr
-    password: str = Field(min_length=8)
+    password: str = Field(min_length=8, max_length=1024)
 
 
 class LoginRequest(BaseModel):
     email: EmailStr
-    password: str = Field(min_length=8)
+    password: str = Field(min_length=8, max_length=1024)
 
 
 class ResolveRequest(BaseModel):
@@ -198,6 +198,11 @@ class DeepenResponse(BaseModel):
 
 class HubSpotSyncRequest(BaseModel):
     include_inferred: bool = False
+    contact_id: str | None = Field(default=None, pattern=r"^[0-9]{1,30}$")
+
+
+class HubSpotConnectionUpdate(BaseModel):
+    access_token: SecretStr = Field(min_length=8, max_length=4000)
 
 
 class HubSpotSyncResponse(BaseModel):

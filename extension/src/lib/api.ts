@@ -162,10 +162,14 @@ export function deepenLookup(lookupId: string): Promise<{ lookup_id: string; dee
   return request(`/v1/lookups/${lookupId}/deepen`, { method: "POST" });
 }
 
-export function syncLookup(lookupId: string): Promise<{ lookup_status: string }> {
+export function previewLookup(lookupId: string, contactId: string): Promise<Record<string, unknown>> {
+  return request(`/v1/lookups/${lookupId}/hubspot-preview?${new URLSearchParams(contactId ? { contact_id: contactId } : {})}`);
+}
+
+export function syncLookup(lookupId: string, contactId = ""): Promise<{ lookup_status: string; export?: { result_json?: { message?: string } } }> {
   return request(`/v1/lookups/${lookupId}/hubspot-sync`, {
     method: "POST",
-    body: JSON.stringify({ include_inferred: false }),
+    body: JSON.stringify({ include_inferred: false, ...(contactId ? { contact_id: contactId } : {}) }),
   });
 }
 

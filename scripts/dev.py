@@ -29,7 +29,8 @@ def ensure_env_file() -> None:
     env_path = ROOT / ".env"
     example_path = ROOT / ".env.example"
     if not env_path.exists() and example_path.exists():
-        shutil.copyfile(example_path, env_path)
+        from configure import configure
+        configure()
         print("[setup] Created .env from .env.example")
 
 

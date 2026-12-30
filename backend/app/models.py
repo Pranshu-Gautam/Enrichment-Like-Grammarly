@@ -108,3 +108,9 @@ class CRMExport(SQLModel, table=True):
     result_json: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON, nullable=False, default=dict))
     created_at: datetime = Field(default_factory=utcnow, sa_column=Column(DateTime(timezone=True), nullable=False))
     updated_at: datetime = Field(default_factory=utcnow, sa_column=Column(DateTime(timezone=True), nullable=False))
+
+
+class WorkspaceIntegration(SQLModel, table=True):
+    workspace_id: str = Field(foreign_key="workspace.id", primary_key=True)
+    token_ciphertext: str
+    updated_at: datetime = Field(default_factory=utcnow, sa_column=Column(DateTime(timezone=True), nullable=False))

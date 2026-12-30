@@ -17,10 +17,12 @@ export type Candidate = {
   company?: string | null;
   summary: string;
   confidence: number;
+  provider: string;
 };
 
 export type ResolveResponse = {
   lookup_id: string;
+  source_mode: "demo" | "live" | "unknown";
   auto_selected: boolean;
   selected_candidate?: Candidate | null;
   candidates: Candidate[];
@@ -28,6 +30,7 @@ export type ResolveResponse = {
 
 export type LookupDetail = {
   id: string;
+  source_mode: "demo" | "live" | "unknown";
   quick_status: string;
   deep_status: string;
   hubspot_status: string;
@@ -38,6 +41,7 @@ export type LookupDetail = {
     recent_signals?: string[];
   };
   deep_dossier_json: {
+    source_mode?: string;
     headline?: string;
     recommended_outreach?: string[];
   };
@@ -49,6 +53,16 @@ export type LookupDetail = {
     provider: string;
   }>;
 };
+
+export type IntegrationStatus = {
+  research_mode: "demo" | "live" | "unknown";
+  research_ready: boolean;
+  hubspot_mode: "demo" | "live" | "unavailable";
+};
+
+export function getIntegrationStatus(): Promise<IntegrationStatus> {
+  return request("/v1/settings/integrations");
+}
 
 const DEFAULT_API_BASE = "http://127.0.0.1:8000";
 

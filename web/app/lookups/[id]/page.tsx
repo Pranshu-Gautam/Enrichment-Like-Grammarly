@@ -3,14 +3,16 @@
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useEffect, useState } from "react";
-import { deepenLookup, getLookup, LookupDetail, syncHubSpot } from "../../../lib/api";
+import { deepenLookup, getIntegrationStatus, getLookup, LookupDetail, syncHubSpot } from "../../../lib/api";
 import { StatusBadge } from "../../../components/status-badge";
+import { ModeNotice } from "../../../components/mode-notice";
 
 export default function LookupDetailPage() {
   const params = useParams<{ id: string }>();
   const [lookup, setLookup] = useState<LookupDetail | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState<"" | "deepen" | "sync">("");
+  const [hubspotMode, setHubspotMode] = useState<string>("unavailable");
 
   async function refresh() {
     if (!params?.id) {
@@ -27,6 +29,7 @@ export default function LookupDetailPage() {
 
   useEffect(() => {
     void refresh();
+    void getIntegrationStatus().then((status) => setHubspotMode(status.hubspot_mode)).catch(() => setHubspotMode("unavailable"));
   }, [params?.id]);
 
   async function handleDeepen() {
@@ -68,6 +71,7 @@ export default function LookupDetailPage() {
 
   return (
     <main className="grid">
+      <ModeNotice mode={lookup.source_mode} />
       <div className="card">
         <div className="actions" style={{ justifyContent: "space-between" }}>
           <div>
@@ -83,8 +87,8 @@ export default function LookupDetailPage() {
             <button className="btn warning" onClick={() => void handleDeepen()} disabled={busy !== ""}>
               {busy === "deepen" ? "Running..." : "Deepen dossier"}
             </button>
-            <button className="btn" onClick={() => void handleSync()} disabled={busy !== ""}>
-              {busy === "sync" ? "Syncing..." : "Sync to HubSpot"}
+            <button className="btn" onClick={() => void handleSync()} disabled={busy !== "" || lookup.source_mode === "unknown"}>
+              {busy === "sync" ? "Working..." : lookup.source_mode === "demo" || hubspotMode === "demo" ? "Preview HubSpot export" : "Sync to HubSpot"}
             </button>
           </div>
         </div>
@@ -104,8 +108,8 @@ export default function LookupDetailPage() {
           </div>
           <div className="kpi-row">
             <div className="kpi">
-              <span className="muted">Verified</span>
-              <strong>{contactSummary?.verified ?? 0}</strong>
+              <span className="muted">{lookup.source_mode === "demo" ? "Demo contacts" : "Unverified"}</span>
+              <strong>{lookup.source_mode === "demo" ? contactSummary?.demo ?? 0 : contactSummary?.unverified ?? 0}</strong>
             </div>
             <div className="kpi">
               <span className="muted">Provider-sourced</span>
@@ -128,7 +132,7 @@ export default function LookupDetailPage() {
         <section className="card stack">
           <div>
             <h3>Contacts</h3>
-            <p className="muted">Confidence tiers are kept separate so reps can decide what should actually be used.</p>
+            <p className="muted">Provider-sourced means returned by the research provider, not independently verified. Inferred means a guess.</p>
           </div>
           <div className="list">
             {lookup.contacts.map((contact) => (
@@ -166,6 +170,7 @@ export default function LookupDetailPage() {
           {lookup.deep_dossier_json.headline ? (
             <>
               <p className="muted">{lookup.deep_dossier_json.headline}</p>
+              <ModeNotice mode={lookup.deep_dossier_json.source_mode} />
               <div className="list">
                 {(lookup.deep_dossier_json.recommended_outreach || []).map((item) => (
                   <div className="list-item" key={item}>

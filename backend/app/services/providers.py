@@ -9,6 +9,7 @@ from urllib.parse import urlparse
 import httpx
 
 from app.core.settings import get_settings
+from app.services.trust import ResearchModeError, contact_tier
 
 
 @dataclass
@@ -102,8 +103,16 @@ def guess_role(page_title: str, context_snippet: str) -> str:
     return "Prospect"
 
 
-def guess_linkedin_url(full_name: str) -> str:
-    return f"https://www.linkedin.com/in/{full_name.lower().replace(' ', '-')}"
+def profile_url(value: str) -> str:
+    """Keep a supplied profile URL, never invent a profile slug from a name."""
+    try:
+        parsed = urlparse(value.strip())
+        host = (parsed.hostname or "").lower()
+        if parsed.scheme in {"http", "https"} and host in {"linkedin.com", "www.linkedin.com"} and parsed.path.startswith("/in/"):
+            return value.strip()
+    except ValueError:
+        pass
+    return ""
 
 
 def normalize_confidence(value: Any, default: float) -> float:
@@ -118,15 +127,22 @@ def normalize_confidence_tier(value: str) -> str:
     lowered = (value or "").strip().lower()
     if lowered in {"verified", "provider-sourced", "inferred"}:
         return lowered
-    return "verified"
+    return "unverified"
 
 
 class ResearchProvider:
     def __init__(self) -> None:
         self.settings = get_settings()
 
-    def resolve_candidates(self, selected_text: str, page_url: str, page_title: str, context_snippet: str) -> list[CandidateSeed]:
+    def _use_demo(self) -> bool:
+        if self.settings.research_mode == "demo":
+            return True
         if not self.settings.perplexity_api_key:
+            raise ResearchModeError("Live research requires PERPLEXITY_API_KEY. Configure it or explicitly set RESEARCH_MODE=demo.", 503)
+        return False
+
+    def resolve_candidates(self, selected_text: str, page_url: str, page_title: str, context_snippet: str) -> list[CandidateSeed]:
+        if self._use_demo():
             return self._synthetic_candidates(selected_text, page_url, page_title, context_snippet)
 
         full_name = normalize_name(selected_text)
@@ -151,7 +167,7 @@ class ResearchProvider:
             "properties": {
                 "candidates": {
                     "type": "array",
-                    "minItems": 1,
+                    "minItems": 0,
                     "maxItems": 5,
                     "items": {
                         "type": "object",
@@ -184,19 +200,23 @@ class ResearchProvider:
                     full_name=resolved_name,
                     role=(item.get("role") or role_hint or "Prospect").strip(),
                     company=(item.get("company") or company_hint or "Unknown Company").strip(),
-                    linkedin_url=(item.get("linkedin_url") or guess_linkedin_url(resolved_name)).strip(),
+                    linkedin_url=profile_url(str(item.get("linkedin_url") or "")),
                     summary=(item.get("summary") or f"Best candidate match for {resolved_name}.").strip(),
                     confidence=normalize_confidence(item.get("confidence"), 0.74),
                     provider="perplexity",
                 )
             )
-        return candidates or self._synthetic_candidates(selected_text, page_url, page_title, context_snippet)
+        return candidates
 
     def search_sources(self, full_name: str, company: str, page_url: str) -> list[SourceSeed]:
+        if not self._use_demo():
+            raise ResearchModeError("Use the live quick research pipeline to retrieve sources.")
         return self._synthetic_sources(full_name, company, page_url)
 
     def enrich_contacts(self, full_name: str, company: str, page_url: str) -> list[ContactSeed]:
-        return self._synthetic_contacts(full_name, guess_linkedin_url(full_name), page_url)
+        if not self._use_demo():
+            raise ResearchModeError("Use the live quick research pipeline to retrieve contacts.")
+        return self._synthetic_contacts(full_name, profile_url(page_url), page_url)
 
     def build_quick_research(
         self,
@@ -208,7 +228,7 @@ class ResearchProvider:
         page_title: str,
         context_snippet: str,
     ) -> QuickResearchSeed:
-        if not self.settings.perplexity_api_key:
+        if self._use_demo():
             return self._synthetic_quick_research(full_name, role, company, linkedin_url, page_url)
 
         prompt = (
@@ -245,7 +265,7 @@ class ResearchProvider:
                         "properties": {
                             "kind": {"type": "string"},
                             "value": {"type": "string"},
-                            "confidence_tier": {"type": "string", "enum": ["verified", "provider-sourced", "inferred"]},
+                            "confidence_tier": {"type": "string", "enum": ["provider-sourced", "inferred", "unverified"]},
                             "notes": {"type": "string"},
                         },
                     },
@@ -302,13 +322,13 @@ class ResearchProvider:
             summary=str(payload.get("summary") or f"{full_name} appears to work at {company}.").strip(),
             role=str(payload.get("role") or role or "Prospect").strip(),
             company=str(payload.get("company") or company or "Unknown Company").strip(),
-            linkedin_url=str(payload.get("linkedin_url") or linkedin_url or guess_linkedin_url(full_name)).strip(),
+            linkedin_url=profile_url(str(payload.get("linkedin_url") or linkedin_url or "")),
             recent_signals=recent_signals[:5],
             talking_points=talking_points[:5],
             findings=findings[:5],
             contacts=contacts,
             sources=sources,
-            source_mode="perplexity",
+            source_mode="live",
         )
 
     def build_deep_research(
@@ -323,7 +343,7 @@ class ResearchProvider:
         quick_summary: str,
         contacts: list[ContactSeed],
     ) -> DeepResearchSeed:
-        if not self.settings.perplexity_api_key:
+        if self._use_demo():
             return self._synthetic_deep_research(full_name, role, company, quick_summary, contacts)
 
         prompt = (
@@ -371,6 +391,7 @@ class ResearchProvider:
             max_output_tokens=2200,
         )
         dossier = {
+            "source_mode": "live",
             "headline": str(payload.get("headline") or f"Dossier for {full_name}").strip(),
             "career_timeline": self._clean_string_list(payload.get("career_timeline"), limit=5),
             "likely_priorities": self._clean_string_list(payload.get("likely_priorities"), limit=5),
@@ -452,7 +473,7 @@ class ResearchProvider:
                     snippet=str(item.get("snippet") or "").strip(),
                     source_type=str(item.get("source") or "web").strip() or "web",
                     provider="perplexity",
-                    credibility="high" if url.startswith("https://") else "medium",
+                    credibility="unassessed",
                 )
             )
         if not deduped and fallback_page_url:
@@ -462,8 +483,8 @@ class ResearchProvider:
                     url=fallback_page_url,
                     snippet="Fallback source from the page where the lookup started.",
                     source_type="page",
-                    provider="synthetic",
-                    credibility="medium",
+                    provider="page-context",
+                    credibility="unassessed",
                 )
             )
         return deduped
@@ -478,7 +499,6 @@ class ResearchProvider:
         fallback_page_url: str,
     ) -> list[ContactSeed]:
         contacts: list[ContactSeed] = []
-        source_urls = [source.url for source in sources]
         for item in raw_contacts:
             kind = str(item.get("kind") or "").strip().lower()
             value = str(item.get("value") or "").strip()
@@ -488,50 +508,28 @@ class ResearchProvider:
                 ContactSeed(
                     kind=kind,
                     value=value,
-                    confidence_tier=normalize_confidence_tier(str(item.get("confidence_tier") or "verified")),
+                    confidence_tier=contact_tier(normalize_confidence_tier(str(item.get("confidence_tier") or "")), "perplexity"),
                     provider="perplexity",
-                    source_url=source_urls[0] if source_urls else None,
+                    source_url=None,
                     notes=str(item.get("notes") or "Returned by Perplexity research.").strip(),
                 )
             )
 
-        primary_linkedin = (linkedin_url or guess_linkedin_url(full_name)).strip()
+        primary_linkedin = profile_url(linkedin_url)
         if primary_linkedin:
             contacts.append(
                 ContactSeed(
                     kind="linkedin",
                     value=primary_linkedin,
-                    confidence_tier="verified",
+                    confidence_tier="provider-sourced",
                     provider="perplexity",
                     source_url=primary_linkedin,
-                    notes="LinkedIn profile or profile candidate identified during research.",
+                    notes="Profile URL returned during research; not independently verified.",
                 )
             )
 
-        website_url = self._primary_company_website(sources, fallback_page_url)
-        if website_url:
-            contacts.append(
-                ContactSeed(
-                    kind="website",
-                    value=website_url,
-                    confidence_tier="verified",
-                    provider="perplexity",
-                    source_url=website_url,
-                    notes="Company website found in research sources.",
-                )
-            )
-            inferred_email = self._inferred_email(full_name, website_url)
-            if inferred_email:
-                contacts.append(
-                    ContactSeed(
-                        kind="email",
-                        value=inferred_email,
-                        confidence_tier="inferred",
-                        provider="pattern",
-                        source_url=website_url,
-                        notes="Inferred locally from the company domain using a first.last pattern.",
-                    )
-                )
+        # A search result domain is not proof of employment. Do not generate
+        # company websites or email patterns until company-domain evidence exists.
         return self._dedupe_contacts(contacts)
 
     def _primary_company_website(self, sources: list[SourceSeed], fallback_page_url: str) -> str:
@@ -576,7 +574,7 @@ class ResearchProvider:
             full_name=full_name,
             role=role,
             company=company,
-            linkedin_url=guess_linkedin_url(full_name),
+            linkedin_url=profile_url(page_url),
             summary=f"{full_name} appears in a {company} context and is likely connected to {role.lower()} responsibilities.",
             confidence=0.9 if "linkedin.com" in page_url else 0.73,
             provider="synthetic",
@@ -614,7 +612,7 @@ class ResearchProvider:
                 snippet=f"Professional profile and current role references for {full_name}.",
                 source_type="profile",
                 provider="synthetic",
-                credibility="high",
+                credibility="demo",
             ),
             SourceSeed(
                 title=f"{company} leadership page",
@@ -622,7 +620,7 @@ class ResearchProvider:
                 snippet=f"Company site context mentioning {company} and likely team pages.",
                 source_type="company",
                 provider="synthetic",
-                credibility="medium",
+                credibility="demo",
             ),
             SourceSeed(
                 title=f"{full_name} recent mentions",
@@ -630,7 +628,7 @@ class ResearchProvider:
                 snippet=f"Recent mention stream for {full_name} and {company}.",
                 source_type="news",
                 provider="synthetic",
-                credibility="medium",
+                credibility="demo",
             ),
         ]
 
@@ -639,19 +637,19 @@ class ResearchProvider:
             ContactSeed(
                 kind="linkedin",
                 value=linkedin_url,
-                confidence_tier="verified",
+                confidence_tier="demo",
                 provider="synthetic",
                 source_url=linkedin_url,
                 notes="Profile destination inferred from the highlighted prospect name.",
             )
-        ]
+        ] if linkedin_url else []
         website_url = self._primary_company_website([], page_url)
         if website_url:
             contacts.append(
                 ContactSeed(
                     kind="website",
                     value=website_url,
-                    confidence_tier="verified",
+                    confidence_tier="demo",
                     provider="synthetic",
                     source_url=website_url,
                     notes="Company domain inferred from the active page.",
@@ -663,8 +661,8 @@ class ResearchProvider:
                     ContactSeed(
                         kind="email",
                         value=inferred_email,
-                        confidence_tier="inferred",
-                        provider="pattern",
+                        confidence_tier="demo",
+                        provider="synthetic",
                         source_url=website_url,
                         notes="Inferred locally from the company domain.",
                     )
@@ -698,7 +696,7 @@ class ResearchProvider:
             {
                 "category": "contact",
                 "title": "Contact coverage",
-                "detail": f"Collected {len(contacts)} contact points across verified and inferred tiers.",
+                "detail": f"Showing {len(contacts)} demo contact points. These are not verified contacts.",
                 "citations_json": [contact.source_url for contact in contacts if contact.source_url][:2],
             },
         ]
@@ -712,7 +710,7 @@ class ResearchProvider:
             findings=findings,
             contacts=contacts,
             sources=sources,
-            source_mode="synthetic",
+            source_mode="demo",
         )
 
     def _synthetic_deep_research(
@@ -724,6 +722,7 @@ class ResearchProvider:
         contacts: list[ContactSeed],
     ) -> DeepResearchSeed:
         dossier = {
+            "source_mode": "demo",
             "headline": f"Dossier for {full_name}",
             "career_timeline": [
                 f"Current known context: {role or 'Prospect'} at {company or 'Unknown Company'}.",

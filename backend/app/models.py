@@ -72,7 +72,7 @@ class SourceDocument(SQLModel, table=True):
     snippet: str
     source_type: str = "web"
     provider: str = "synthetic"
-    credibility: str = "medium"
+    credibility: str = "unassessed"
     created_at: datetime = Field(default_factory=utcnow, sa_column=Column(DateTime(timezone=True), nullable=False))
 
 

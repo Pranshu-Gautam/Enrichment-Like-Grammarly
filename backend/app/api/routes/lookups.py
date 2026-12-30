@@ -9,7 +9,8 @@ from sqlmodel import Session, select
 
 from app.api.deps import get_current_user, get_db
 from app.core.settings import get_settings
-from app.models import CRMExport, Candidate, ContactMethod, Lookup, ResearchFinding, SourceDocument, User
+from app.models import CRMExport, Candidate, ContactMethod, Lookup, ResearchFinding, SourceDocument, User, Workspace
+from app.services.hosts import allowed_page
 from app.schemas import (
     CandidateRead,
     ContactMethodRead,
@@ -110,6 +111,10 @@ def _assemble_lookup_detail(session: Session, lookup: Lookup) -> LookupDetail:
 
 @router.post("/resolve", response_model=ResolveResponse)
 def resolve(payload: ResolveRequest, session: Session = Depends(get_db), user: User = Depends(get_current_user)) -> ResolveResponse:
+    workspace = session.get(Workspace, user.workspace_id)
+    rules = workspace.settings_json.get("allowed_host_patterns", ["linkedin.com"])
+    if not allowed_page(payload.page_url, rules):
+        raise HTTPException(status_code=403, detail="This site is not enabled for your workspace. Add its hostname in Settings.")
     lookup = Lookup(
         workspace_id=user.workspace_id,
         user_id=user.id,
@@ -180,9 +185,14 @@ def create_lookup(payload: StartLookupRequest, session: Session = Depends(get_db
 
 
 @router.get("", response_model=list[LookupListItem])
-def list_lookups(session: Session = Depends(get_db), user: User = Depends(get_current_user)) -> list[LookupListItem]:
+def list_lookups(q: str = "", offset: int = 0, limit: int = 30, session: Session = Depends(get_db), user: User = Depends(get_current_user)) -> list[LookupListItem]:
+    if offset < 0 or not 1 <= limit <= 100 or len(q) > 160:
+        raise HTTPException(status_code=422, detail="Invalid search or pagination parameters")
+    query = select(Lookup).where(Lookup.workspace_id == user.workspace_id)
+    if q.strip():
+        query = query.where(Lookup.selected_text.contains(q.strip(), autoescape=True))
     lookups = session.exec(
-        select(Lookup).where(Lookup.workspace_id == user.workspace_id).order_by(Lookup.updated_at.desc())
+        query.order_by(Lookup.updated_at.desc()).offset(offset).limit(limit)
     ).all()
     results = []
     for lookup in lookups:

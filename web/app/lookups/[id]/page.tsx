@@ -3,9 +3,10 @@
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useEffect, useState } from "react";
-import { deepenLookup, getIntegrationStatus, getLookup, LookupDetail, syncHubSpot } from "../../../lib/api";
+import { createLookup, deepenLookup, getIntegrationStatus, getLookup, LookupDetail, syncHubSpot } from "../../../lib/api";
 import { StatusBadge } from "../../../components/status-badge";
 import { ModeNotice } from "../../../components/mode-notice";
+import { EvidenceCard } from "../../../components/evidence-card";
 
 export default function LookupDetailPage() {
   const params = useParams<{ id: string }>();
@@ -13,6 +14,9 @@ export default function LookupDetailPage() {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState<"" | "deepen" | "sync">("");
   const [hubspotMode, setHubspotMode] = useState<string>("unavailable");
+  const [copied, setCopied] = useState(false);
+  const [draft, setDraft] = useState("");
+  const [showMatches, setShowMatches] = useState(false);
 
   async function refresh() {
     if (!params?.id) {
@@ -122,12 +126,19 @@ export default function LookupDetailPage() {
         </div>
         {error ? <div className="status danger" style={{ marginTop: 12 }}>{error}</div> : null}
         {lookup.last_error ? <p className="status danger" role="status">{lookup.last_error}</p> : null}
+        <div className="actions" style={{ marginTop: 16 }}>
+          <button className="btn secondary" onClick={async () => { try { await navigator.clipboard.writeText(lookup.quick_brief_json.summary || ""); setCopied(true); setTimeout(() => setCopied(false), 1800); } catch { setError("Clipboard unavailable. Select and copy the brief manually."); } }}>{copied ? "Copied ✓" : "Copy brief"}</button>
+          <button className="btn secondary" onClick={() => setShowMatches(!showMatches)}>Wrong person? Review matches</button>
+          <span className="muted">Updated {new Date(lookup.updated_at).toLocaleString()}</span>
+        </div>
+        {showMatches ? <div className="list" aria-label="Alternative matches">{lookup.candidates.map(candidate => <div key={candidate.id} className="list-item"><h4>{candidate.full_name}</h4><p>{candidate.role} · {candidate.company}</p><p className="muted">{candidate.summary}</p><button className="btn secondary" disabled={busy !== ""} onClick={async () => { setBusy("deepen"); try { setLookup(await createLookup({ lookup_id: lookup.id, candidate_id: candidate.id })); setShowMatches(false); } catch (failure) { setError(failure instanceof Error ? failure.message : "Could not change match."); } finally { setBusy(""); } }}>Research this match</button></div>)}</div> : null}
       </div>
 
       <div className="grid two">
         <section className="card stack">
           <div>
             <h3>Quick brief</h3>
+            <span className="pill">Provider summary · not independently verified</span>
             <p className="muted">{lookup.quick_brief_json.summary}</p>
           </div>
           <div className="kpi-row">
@@ -173,6 +184,10 @@ export default function LookupDetailPage() {
         </section>
       </div>
 
+      {lookup.findings.length ? <section className="card stack"><div><p className="eyebrow">INSPECT THE REASONING SOURCES</p><h3>Research findings</h3><p className="muted">Separate supported excerpts, unverified statements, and outreach hypotheses.</p></div><div className="grid two">{lookup.findings.map(finding => <EvidenceCard claim={finding} key={finding.id} />)}</div></section> : null}
+
+      {lookup.quick_brief_json.recent_signals?.length ? <section className="card stack"><h3>Recent signals</h3><p className="muted">Provider-reported leads. Check the original source before using them.</p>{lookup.quick_brief_json.recent_signals.map(signal => <p className="list-item" key={signal}>{signal}</p>)}</section> : null}
+
       <div className="grid two">
         <section className="card stack">
           <h3>Sources</h3>
@@ -184,7 +199,9 @@ export default function LookupDetailPage() {
                 <div className="meta">
                   <span className="pill">{source.provider}</span>
                   <span className="pill">{source.credibility}</span>
+                  {source.publisher ? <span className="pill">{source.publisher}</span> : null}
                 </div>
+                {source.retrieved_at ? <p className="muted">Retrieved {new Date(source.retrieved_at).toLocaleDateString()}{source.published_at ? ` · Published ${source.published_at}` : ""}</p> : null}
               </a>
             ))}
           </div>
@@ -195,6 +212,8 @@ export default function LookupDetailPage() {
             <>
               <p className="muted">{lookup.deep_dossier_json.headline}</p>
               <ModeNotice mode={lookup.deep_dossier_json.source_mode} />
+              {(["career_timeline", "likely_priorities", "pain_points", "relationship_signals"] as const).map(section => lookup.deep_dossier_json[section]?.length ? <section key={section}><h4>{section.replaceAll("_", " ")}</h4>{lookup.deep_dossier_json[section]?.map((item, index) => <p className="list-item" key={index}>{item}</p>)}<p className="muted">Provider output; inspect matching claims below. Priorities and pain points are hypotheses.</p></section> : null)}
+              {lookup.deep_dossier_json.claims?.map((claim, index) => <EvidenceCard claim={claim} key={index} />)}
               <div className="list">
                 {(lookup.deep_dossier_json.recommended_outreach || []).map((item) => (
                   <div className="list-item" key={item}>
@@ -208,6 +227,7 @@ export default function LookupDetailPage() {
           )}
         </section>
       </div>
+      <section className="card stack"><p className="eyebrow">FROM RESEARCH TO CONVERSATION</p><h3>Prepare an opener</h3><p className="muted">Create an editable draft. Review names and every factual claim before sharing.</p><button className="btn secondary" onClick={() => setDraft(`Hi ${(person?.full_name || lookup.selected_text).split(" ")[0]},\n\nI’d like to learn more about your team${person?.company ? ` at ${person.company}` : ""} and its current priorities. Would a brief conversation be useful?`)}>Create starter draft</button>{draft ? <><label>Outreach draft<textarea className="outreach-draft" value={draft} onChange={event => setDraft(event.target.value)} /></label><button className="btn" onClick={async () => { try { await navigator.clipboard.writeText(draft); setCopied(true); setTimeout(() => setCopied(false), 1800); } catch { setError("Clipboard unavailable. Select and copy the draft manually."); } }}>{copied ? "Copied ✓" : "Copy draft"}</button></> : null}</section>
     </main>
   );
 }

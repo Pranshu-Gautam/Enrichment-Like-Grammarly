@@ -3,7 +3,8 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, model_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, model_validator, field_validator
+from app.services.hosts import normalize_host_rule
 
 from app.services.trust import SourceMode, contact_tier, source_mode
 from app.services.evidence import Evidence
@@ -47,10 +48,10 @@ class LoginRequest(BaseModel):
 
 
 class ResolveRequest(BaseModel):
-    selected_text: str = Field(min_length=2)
-    page_url: str
-    page_title: str = ""
-    context_snippet: str = ""
+    selected_text: str = Field(min_length=2, max_length=160)
+    page_url: str = Field(max_length=2048)
+    page_title: str = Field(default="", max_length=500)
+    context_snippet: str = Field(default="", max_length=320)
 
 
 class CandidateRead(BaseModel):
@@ -207,13 +208,18 @@ class HubSpotSyncResponse(BaseModel):
 class WorkspaceSettingsRead(BaseModel):
     hubspot_default_owner: str = ""
     sync_inferred_contacts: bool = False
-    allowed_host_patterns: list[str] = ["linkedin.com", "company websites"]
+    allowed_host_patterns: list[str] = ["linkedin.com"]
 
 
 class WorkspaceSettingsUpdate(BaseModel):
     hubspot_default_owner: str = ""
     sync_inferred_contacts: bool = False
-    allowed_host_patterns: list[str] = ["linkedin.com", "company websites"]
+    allowed_host_patterns: list[str] = Field(default_factory=lambda: ["linkedin.com"], max_length=50)
+
+    @field_validator("allowed_host_patterns")
+    @classmethod
+    def valid_hosts(cls, values: list[str]) -> list[str]:
+        return list(dict.fromkeys(normalize_host_rule(value) for value in values))
 
 
 class IntegrationStatusRead(BaseModel):

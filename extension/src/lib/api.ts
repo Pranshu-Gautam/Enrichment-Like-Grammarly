@@ -1,4 +1,5 @@
 export type SelectionPayload = {
+  tabId?: number;
   selectedText: string;
   pageUrl: string;
   pageTitle: string;
@@ -34,6 +35,7 @@ export type LookupDetail = {
   quick_status: string;
   deep_status: string;
   hubspot_status: string;
+  last_error?: string | null;
   quick_brief_json: {
     summary?: string;
     person?: { full_name?: string; role?: string; company?: string; linkedin_url?: string };
@@ -44,6 +46,10 @@ export type LookupDetail = {
     source_mode?: string;
     headline?: string;
     recommended_outreach?: string[];
+    career_timeline?: string[];
+    likely_priorities?: string[];
+    pain_points?: string[];
+    relationship_signals?: string[];
   };
   contacts: Array<{
     id: string;
@@ -52,6 +58,8 @@ export type LookupDetail = {
     confidence_tier: string;
     provider: string;
   }>;
+  findings?: Array<{ id: string; title: string; detail: string; evidence_status?: string; evidence?: Array<{ source_url: string; quote: string }> }>;
+  sources?: Array<{ id: string; title: string; url: string; snippet: string }>;
 };
 
 export type IntegrationStatus = {

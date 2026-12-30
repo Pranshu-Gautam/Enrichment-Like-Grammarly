@@ -26,7 +26,7 @@ jobs:
       POSTGRES_TEST_URL: postgresql+psycopg://prospect:test-password@127.0.0.1:5432/prospect_test
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
           cache: pip

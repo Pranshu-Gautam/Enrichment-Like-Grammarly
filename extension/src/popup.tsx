@@ -1,7 +1,7 @@
 import { FormEvent, StrictMode, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "./main.css";
-import { createLookup, deepenLookup, getLookup, getIntegrationStatus, IntegrationStatus, login, LookupDetail, register, resolveLookup, SelectionPayload, signOut, syncLookup } from "./lib/api";
+import { createLookup, deepenLookup, getLookup, getIntegrationStatus, IntegrationStatus, login, LookupDetail, previewLookup, register, resolveLookup, SelectionPayload, signOut, syncLookup } from "./lib/api";
 
 type Candidate = {
   id: string;
@@ -36,6 +36,8 @@ function App() {
   const [apiServer, setApiServer] = useState("http://127.0.0.1:8000");
   const [copied, setCopied] = useState(false);
   const contextEpoch = useRef(0);
+  const [crmPreview, setCrmPreview] = useState<Record<string, unknown> | null>(null);
+  const [contactId, setContactId] = useState("");
 
   async function refreshContext() {
     const epoch = ++contextEpoch.current;
@@ -118,7 +120,7 @@ function App() {
   }, []);
 
   useEffect(() => {
-    if (!detail || !["queued", "running"].includes(detail.deep_status)) return;
+    if (!detail || (!["queued", "running"].includes(detail.deep_status) && detail.hubspot_status !== "running")) return;
     let active = true;
     let timer: ReturnType<typeof setTimeout>;
     let delay = 1000;
@@ -127,7 +129,7 @@ function App() {
         const next = await getLookup(detail!.id);
         if (!active) return;
         setDetail(next);
-        if (!["queued", "running"].includes(next.deep_status)) return;
+        if (!["queued", "running"].includes(next.deep_status) && next.hubspot_status !== "running") return;
         delay = Math.min(delay * 1.4, 5000);
       } catch {
         if (!active) return;
@@ -138,7 +140,7 @@ function App() {
     }
     timer = setTimeout(poll, delay);
     return () => { active = false; clearTimeout(timer); };
-  }, [detail?.id, detail?.deep_status]);
+  }, [detail?.id, detail?.deep_status, detail?.hubspot_status]);
 
   async function handleAuthSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -234,8 +236,14 @@ function App() {
     }
     setBusy("sync");
     try {
-      const result = await syncLookup(detail.id);
+      if (detail.source_mode !== "demo" && integrations?.hubspot_mode !== "demo" && !crmPreview) {
+        setCrmPreview(await previewLookup(detail.id, contactId));
+        return;
+      }
+      const result = await syncLookup(detail.id, contactId);
+      setCrmPreview(null);
       setDetail({ ...detail, hubspot_status: result.lookup_status });
+      if (result.export?.result_json?.message) setError(result.export.result_json.message);
     } catch (syncError) {
       setError(syncError instanceof Error ? syncError.message : "HubSpot sync failed");
     } finally {
@@ -377,9 +385,10 @@ function App() {
                 {busy === "deepen" ? "Running..." : "Deepen"}
               </button>
               <button className="btn" disabled={busy === "sync" || detail.source_mode === "unknown"} onClick={() => void handleSync()}>
-                {busy === "sync" ? "Working..." : detail.source_mode === "demo" || integrations?.hubspot_mode === "demo" ? "Preview HubSpot export" : "HubSpot sync"}
+                {busy === "sync" ? "Working..." : detail.source_mode === "demo" || integrations?.hubspot_mode === "demo" ? "Preview HubSpot export" : crmPreview ? "Confirm HubSpot export" : "Review HubSpot export"}
               </button>
             </div>
+            {crmPreview ? <section className="list-item stack"><h4>Review CRM fields</h4><pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{JSON.stringify(crmPreview.properties, null, 2)}</pre><p>Destination: this workspace’s HubSpot connection.</p><label>Existing HubSpot contact ID (optional)<input inputMode="numeric" value={contactId} onChange={event => { setContactId(event.target.value); setCrmPreview(null); }} /></label><button className="btn secondary" onClick={() => setCrmPreview(null)}>Cancel export</button></section> : null}
           </div>
 
           <div className="panel stack">

@@ -176,6 +176,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     const data = await response.json().catch(() => ({}));
     throw new Error(data.detail || "Request failed");
   }
+  if (response.status === 204) return undefined as T;
   return response.json() as Promise<T>;
 }
 
@@ -225,6 +226,19 @@ export function syncHubSpot(id: string, includeInferred = false): Promise<{
     method: "POST",
     body: JSON.stringify({ include_inferred: includeInferred }),
   });
+}
+
+export function connectHubSpot(access_token: string): Promise<void> {
+  return request("/v1/settings/hubspot", { method: "PUT", body: JSON.stringify({ access_token }) });
+}
+export function disconnectHubSpot(): Promise<void> { return request("/v1/settings/hubspot", { method: "DELETE" }); }
+export function previewHubSpot(id: string, contactId = ""): Promise<Record<string, unknown>> {
+  return request(`/v1/lookups/${id}/hubspot-preview?${new URLSearchParams(contactId ? { contact_id: contactId } : {})}`);
+}
+export function deleteLookup(id: string): Promise<void> { return request(`/v1/lookups/${id}`, { method: "DELETE" }); }
+
+export function confirmHubSpot(id: string, contactId = ""): Promise<{ lookup_status: string }> {
+  return request(`/v1/lookups/${id}/hubspot-sync`, { method: "POST", body: JSON.stringify({ include_inferred: false, ...(contactId ? { contact_id: contactId } : {}) }) });
 }
 
 export function getWorkspaceSettings(): Promise<WorkspaceSettings> {

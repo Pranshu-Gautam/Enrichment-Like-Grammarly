@@ -1,6 +1,6 @@
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlmodel import Session
+from sqlmodel import Session, select
 
 from app.core.security import decode_access_token
 from app.db import get_session
@@ -35,4 +35,15 @@ def get_current_workspace(user: User = Depends(get_current_user), session: Sessi
     if not workspace:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workspace not found")
     return workspace
+
+
+def get_workspace_admin(user: User = Depends(get_current_user), session: Session = Depends(get_db)) -> Workspace:
+    owner = session.exec(select(User).where(User.workspace_id == user.workspace_id).order_by(User.created_at, User.id)).first()
+    if not owner or owner.id != user.id:
+        raise HTTPException(status_code=403, detail="Only the workspace owner can change settings or connections.")
+    return session.get(Workspace, user.workspace_id)
+
+
+def get_optional_user(credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme), session: Session = Depends(get_db)) -> User | None:
+    return get_current_user(credentials, session) if credentials else None
 

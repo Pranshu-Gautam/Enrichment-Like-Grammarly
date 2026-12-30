@@ -122,7 +122,7 @@ export function LookupShell() {
         <form className="form lookup-form" onSubmit={startLookup}>
           <label>Full name<input name="name" placeholder="Alex Morgan" maxLength={160} minLength={2} required /></label>
           <label>Profile or company page<input name="url" type="url" placeholder="https://www.linkedin.com/in/…" maxLength={2048} required /></label>
-          <label className="wide">Employer or context <span className="muted">(optional)</span><textarea name="context" placeholder="Add a role or employer to distinguish people with the same name." maxLength={320} /></label>
+          <label className="wide">Employer or context (optional)<textarea name="context" placeholder="Add a role or employer to distinguish people with the same name." maxLength={320} /></label>
           <button className="btn" disabled={busy} type="submit">{busy ? "Researching…" : "Build prospect brief →"}</button>
         </form>
         {candidates.length ? <div className="list" aria-label="Candidate matches"><h4>Confirm the right person</h4>{candidates.map(candidate => <div className="list-item" key={candidate.id}><h4>{candidate.full_name}</h4><p>{candidate.role} · {candidate.company}</p><p className="muted">{candidate.summary}</p><button className="btn secondary" disabled={busy} onClick={() => void chooseCandidate(candidate.id)}>Use this match</button></div>)}</div> : null}
@@ -159,7 +159,7 @@ export function LookupShell() {
           {items.map((item) => (
             <Link className="list-item" key={item.id} href={`/lookups/${item.id}`}>
               <h4>{item.selected_text}</h4>
-              <ModeNotice mode={item.source_mode} />
+              <span className="pill">{item.source_mode === "demo" ? "Demo · synthetic research" : item.source_mode === "live" ? "Live · provider output" : "Unknown provenance"}</span>
               <p className="muted">{item.quick_brief_json?.summary || item.page_title || "Pending enrichment"}</p>
               <div className="meta">
                 <StatusBadge label={item.quick_status} />

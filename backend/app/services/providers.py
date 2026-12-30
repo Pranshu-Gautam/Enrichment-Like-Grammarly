@@ -76,7 +76,7 @@ class DeepResearchSeed:
 
 def normalize_name(selected_text: str) -> str:
     clean = re.sub(r"\s+", " ", selected_text).strip(" \n\t,.;:-")
-    return " ".join(part.capitalize() for part in clean.split())
+    return " ".join(clean.split())
 
 
 def extract_domain(url: str) -> str:
@@ -105,12 +105,12 @@ def guess_company(page_url: str, page_title: str, context_snippet: str) -> str:
 def guess_role(page_title: str, context_snippet: str) -> str:
     for text in (page_title, context_snippet):
         match = re.search(
-            r"(founder|ceo|cto|coo|vp [a-z ]+|director [a-z ]+|head of [a-z ]+|sales manager|account executive|revenue leader)",
+            r"\b(founder|ceo|cto|coo|vp [a-z ]+?|director [a-z ]+?|head of [a-z ]+?|sales manager|account executive|revenue leader)(?=\s+at\s+|[.,|]|$)",
             text,
             re.IGNORECASE,
         )
         if match:
-            return match.group(1).title()
+            return re.sub(r"\b(ceo|cto|coo|vp)\b", lambda acronym: acronym.group(0).upper(), match.group(1).title(), flags=re.IGNORECASE)
     return "Prospect"
 
 

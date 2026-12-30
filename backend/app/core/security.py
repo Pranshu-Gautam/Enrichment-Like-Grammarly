@@ -1,34 +1,37 @@
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from jose import JWTError, jwt
-from passlib.context import CryptContext
+import jwt
+from pwdlib import PasswordHash
+from pwdlib.hashers.argon2 import Argon2Hasher
+from pwdlib.hashers.bcrypt import BcryptHasher
 
 from app.core.settings import get_settings
 
-
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
+# New passwords use Argon2; keep a verifier for existing bcrypt records.
+password_hash = PasswordHash((Argon2Hasher(), BcryptHasher()))
 
 
 def hash_password(password: str) -> str:
-    return pwd_context.hash(password)
+    return password_hash.hash(password)
 
 
 def verify_password(password: str, hashed_password: str) -> bool:
-    return pwd_context.verify(password, hashed_password)
+    try:
+        return password_hash.verify(password, hashed_password)
+    except (ValueError, TypeError):
+        return False
 
 
 def create_access_token(subject: str, workspace_id: str) -> str:
     settings = get_settings()
-    expires = datetime.now(timezone.utc) + timedelta(minutes=settings.jwt_expire_minutes)
-    payload: dict[str, Any] = {"sub": subject, "workspace_id": workspace_id, "exp": expires}
+    now = datetime.now(timezone.utc)
+    payload: dict[str, Any] = {"sub": subject, "workspace_id": workspace_id, "iat": now, "exp": now + timedelta(minutes=settings.jwt_expire_minutes)}
     return jwt.encode(payload, settings.jwt_secret, algorithm="HS256")
 
 
 def decode_access_token(token: str) -> dict[str, Any]:
-    settings = get_settings()
     try:
-        return jwt.decode(token, settings.jwt_secret, algorithms=["HS256"])
-    except JWTError as exc:
-        raise ValueError("Invalid token") from exc
-
+        return jwt.decode(token, get_settings().jwt_secret, algorithms=["HS256"], options={"require": ["exp", "sub", "workspace_id"]})
+    except jwt.PyJWTError:
+        raise ValueError("Invalid token") from None

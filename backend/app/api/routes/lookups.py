@@ -26,7 +26,8 @@ from app.schemas import (
     ResolveResponse,
     StartLookupRequest,
 )
-from app.services.hubspot import sync_lookup_to_hubspot
+from app.services.hubspot import sync_lookup_to_hubspot, export_preview, reconcile_exports
+from sqlalchemy import func
 from app.services.lookup_engine import resolve_lookup, run_quick_enrichment
 from app.services.queue import enqueue_deep_research
 from app.services.jobs import public_error
@@ -60,6 +61,7 @@ def _read_brief(lookup: Lookup, mode: str, contacts: list[ContactMethodRead]) ->
 
 
 def _assemble_lookup_detail(session: Session, lookup: Lookup) -> LookupDetail:
+    reconcile_exports(session, lookup)
     candidates = session.exec(select(Candidate).where(Candidate.lookup_id == lookup.id).order_by(Candidate.confidence.desc())).all()
     contacts = session.exec(select(ContactMethod).where(ContactMethod.lookup_id == lookup.id)).all()
     sources = session.exec(select(SourceDocument).where(SourceDocument.lookup_id == lookup.id)).all()
@@ -95,7 +97,7 @@ def _assemble_lookup_detail(session: Session, lookup: Lookup) -> LookupDetail:
         resolved_status=lookup.resolved_status,
         quick_status=lookup.quick_status,
         deep_status=lookup.deep_status,
-        hubspot_status=export_reads[-1].status if export_reads else lookup.hubspot_status,
+        hubspot_status="demo" if export_reads and lookup.hubspot_status == "completed" and export_reads[-1].status == "demo" else lookup.hubspot_status,
         quick_brief_json=brief,
         deep_dossier_json=dossier,
         last_error=lookup.last_error,
@@ -111,7 +113,11 @@ def _assemble_lookup_detail(session: Session, lookup: Lookup) -> LookupDetail:
 
 @router.post("/resolve", response_model=ResolveResponse)
 def resolve(payload: ResolveRequest, session: Session = Depends(get_db), user: User = Depends(get_current_user)) -> ResolveResponse:
-    workspace = session.get(Workspace, user.workspace_id)
+    workspace = session.exec(select(Workspace).where(Workspace.id == user.workspace_id).with_for_update()).one()
+    since = datetime.now(timezone.utc) - timedelta(days=1)
+    used = session.exec(select(func.count()).select_from(Lookup).where(Lookup.workspace_id == workspace.id, Lookup.created_at >= since)).one()
+    if used >= get_settings().max_lookups_per_day:
+        raise HTTPException(status_code=429, detail="Workspace daily lookup allowance reached. Try again later.")
     rules = workspace.settings_json.get("allowed_host_patterns", ["linkedin.com"])
     if not allowed_page(payload.page_url, rules):
         raise HTTPException(status_code=403, detail="This site is not enabled for your workspace. Add its hostname in Settings.")
@@ -201,7 +207,7 @@ def list_lookups(q: str = "", offset: int = 0, limit: int = 30, session: Session
         contacts = session.exec(select(ContactMethod).where(ContactMethod.lookup_id == lookup.id)).all()
         item.quick_brief_json = _read_brief(lookup, item.source_mode, [ContactMethodRead.model_validate(contact) for contact in contacts])
         exports = session.exec(select(CRMExport).where(CRMExport.lookup_id == lookup.id).order_by(CRMExport.created_at.desc())).first()
-        if exports:
+        if exports and item.hubspot_status == "completed":
             item.hubspot_status = CRMExportRead.model_validate(exports).status
         results.append(item)
     return results
@@ -252,9 +258,34 @@ def hubspot_sync(
     if lookup.quick_status != "completed":
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Quick enrichment must complete before sync")
     try:
-        result = sync_lookup_to_hubspot(session, lookup, include_inferred=payload.include_inferred)
+        result = sync_lookup_to_hubspot(session, lookup, include_inferred=payload.include_inferred, contact_id=payload.contact_id)
     except ResearchModeError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
     export = result["export"]
     refreshed = _get_lookup_for_user(session, lookup_id, user)
     return HubSpotSyncResponse(export=export, lookup_status=refreshed.hubspot_status)
+
+
+@router.get("/{lookup_id}/hubspot-preview")
+def hubspot_preview(lookup_id: str, include_inferred: bool = False, contact_id: str | None = None, session: Session = Depends(get_db), user: User = Depends(get_current_user)) -> dict:
+    lookup = _get_lookup_for_user(session, lookup_id, user)
+    if lookup.quick_status != "completed":
+        raise HTTPException(status_code=400, detail="Quick research must complete before preview.")
+    try:
+        return export_preview(session, lookup, include_inferred, contact_id)
+    except ResearchModeError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from None
+
+
+@router.delete("/{lookup_id}", status_code=204)
+def delete_lookup(lookup_id: str, session: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    lookup = _get_lookup_for_user(session, lookup_id, user)
+    lookup.selected_candidate_id = None
+    lookup.deep_job_id = None
+    session.add(lookup)
+    session.flush()
+    for model in (CRMExport, ResearchFinding, ContactMethod, SourceDocument, Candidate):
+        for record in session.exec(select(model).where(model.lookup_id == lookup.id)).all():
+            session.delete(record)
+    session.delete(lookup)
+    session.commit()

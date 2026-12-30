@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useEffect, useState } from "react";
-import { createLookup, deepenLookup, getIntegrationStatus, getLookup, LookupDetail, syncHubSpot } from "../../../lib/api";
+import { confirmHubSpot, createLookup, deleteLookup, deepenLookup, getIntegrationStatus, getLookup, LookupDetail, previewHubSpot, syncHubSpot } from "../../../lib/api";
 import { StatusBadge } from "../../../components/status-badge";
 import { ModeNotice } from "../../../components/mode-notice";
 import { EvidenceCard } from "../../../components/evidence-card";
@@ -17,6 +17,8 @@ export default function LookupDetailPage() {
   const [copied, setCopied] = useState(false);
   const [draft, setDraft] = useState("");
   const [showMatches, setShowMatches] = useState(false);
+  const [preview, setPreview] = useState<Record<string, unknown> | null>(null);
+  const [contactId, setContactId] = useState("");
 
   async function refresh() {
     if (!params?.id) {
@@ -37,7 +39,7 @@ export default function LookupDetailPage() {
   }, [params?.id]);
 
   useEffect(() => {
-    if (!lookup || !["queued", "running"].includes(lookup.deep_status)) return;
+    if (!lookup || (!["queued", "running"].includes(lookup.deep_status) && lookup.hubspot_status !== "running")) return;
     let active = true;
     let timer: ReturnType<typeof setTimeout>;
     let delay = 1000;
@@ -46,7 +48,7 @@ export default function LookupDetailPage() {
         const next = await getLookup(lookup!.id);
         if (!active) return;
         setLookup(next);
-        if (!["queued", "running"].includes(next.deep_status)) return;
+        if (!["queued", "running"].includes(next.deep_status) && next.hubspot_status !== "running") return;
         delay = Math.min(delay * 1.4, 5000);
       } catch {
         if (!active) return;
@@ -57,7 +59,7 @@ export default function LookupDetailPage() {
     }
     timer = setTimeout(poll, delay);
     return () => { active = false; clearTimeout(timer); };
-  }, [lookup?.id, lookup?.deep_status]);
+  }, [lookup?.id, lookup?.deep_status, lookup?.hubspot_status]);
 
   async function handleDeepen() {
     if (!lookup) {
@@ -80,7 +82,12 @@ export default function LookupDetailPage() {
     }
     setBusy("sync");
     try {
-      await syncHubSpot(lookup.id, false);
+      if (lookup.source_mode !== "demo" && hubspotMode !== "demo" && !preview) {
+        setPreview(await previewHubSpot(lookup.id, contactId));
+        return;
+      }
+      await confirmHubSpot(lookup.id, contactId);
+      setPreview(null);
       await refresh();
     } catch (actionError) {
       setError(actionError instanceof Error ? actionError.message : "HubSpot sync failed");
@@ -115,7 +122,7 @@ export default function LookupDetailPage() {
               {busy === "deepen" ? "Running..." : "Deepen dossier"}
             </button>
             <button className="btn" onClick={() => void handleSync()} disabled={busy !== "" || lookup.source_mode === "unknown"}>
-              {busy === "sync" ? "Working..." : lookup.source_mode === "demo" || hubspotMode === "demo" ? "Preview HubSpot export" : "Sync to HubSpot"}
+              {busy === "sync" ? "Working..." : lookup.source_mode === "demo" || hubspotMode === "demo" ? "Preview HubSpot export" : preview ? "Confirm HubSpot export" : "Sync to HubSpot"}
             </button>
           </div>
         </div>
@@ -126,13 +133,16 @@ export default function LookupDetailPage() {
         </div>
         {error ? <div className="status danger" style={{ marginTop: 12 }}>{error}</div> : null}
         {lookup.last_error ? <p className="status danger" role="status">{lookup.last_error}</p> : null}
+        {preview ? <section className="list-item stack"><h4>Review the CRM handoff</h4><p>Destination: this workspace’s HubSpot connection.</p><pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{JSON.stringify(preview.properties, null, 2)}</pre><p>{String((preview.notes as Record<string, unknown>)?.summary || "")}</p>{preview.requires_contact_id ? <p className="status warning">No eligible email is available. Enter an existing contact ID to attach the note.</p> : null}<label>Existing HubSpot contact ID (optional)<input inputMode="numeric" pattern="[0-9]+" value={contactId} onChange={event => { setContactId(event.target.value); setPreview(null); }} /></label><button className="btn secondary" onClick={() => setPreview(null)}>Cancel export</button></section> : null}
         <div className="actions" style={{ marginTop: 16 }}>
           <button className="btn secondary" onClick={async () => { try { await navigator.clipboard.writeText(lookup.quick_brief_json.summary || ""); setCopied(true); setTimeout(() => setCopied(false), 1800); } catch { setError("Clipboard unavailable. Select and copy the brief manually."); } }}>{copied ? "Copied ✓" : "Copy brief"}</button>
           <button className="btn secondary" onClick={() => setShowMatches(!showMatches)}>Wrong person? Review matches</button>
           <span className="muted">Updated {new Date(lookup.updated_at).toLocaleString()}</span>
+          <button className="btn secondary" onClick={async () => { if (!window.confirm("Delete this saved research and its local export history? HubSpot records are kept.")) return; try { await deleteLookup(lookup.id); location.href = "/lookups"; } catch (failure) { setError(failure instanceof Error ? failure.message : "Delete failed."); } }}>Delete saved research</button>
         </div>
         {showMatches ? <div className="list" aria-label="Alternative matches">{lookup.candidates.map(candidate => <div key={candidate.id} className="list-item"><h4>{candidate.full_name}</h4><p>{candidate.role} · {candidate.company}</p><p className="muted">{candidate.summary}</p><button className="btn secondary" disabled={busy !== ""} onClick={async () => { setBusy("deepen"); try { setLookup(await createLookup({ lookup_id: lookup.id, candidate_id: candidate.id })); setShowMatches(false); } catch (failure) { setError(failure instanceof Error ? failure.message : "Could not change match."); } finally { setBusy(""); } }}>Research this match</button></div>)}</div> : null}
       </div>
+      {lookup.crm_exports.length ? <section className="card stack"><h3>CRM handoff history</h3>{lookup.crm_exports.map(item => <article className="list-item" key={item.id}><StatusBadge label={item.status} /><p>{String(item.result_json.message || (item.status === "completed" ? "Contact and associated research note saved." : "Review this operation before another attempt."))}</p>{item.external_object_id ? <p className="muted">HubSpot contact {item.external_object_id}</p> : null}</article>)}</section> : null}
 
       <div className="grid two">
         <section className="card stack">

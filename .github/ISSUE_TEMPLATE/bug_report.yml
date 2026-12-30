@@ -1,0 +1,19 @@
+name: Bug report
+description: Report reproducible product behavior without sharing personal data or secrets.
+body:
+  - type: textarea
+    id: behavior
+    attributes:
+      label: What happened, and what did you expect?
+    validations: {required: true}
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Reproduction steps
+      description: Include version, research mode and browser. Use fictional names and test domains.
+    validations: {required: true}
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Sanitized logs or screenshots
+      description: Remove tokens, email addresses and prospect data. Report security issues privately using SECURITY.md.

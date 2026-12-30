@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { createLookup, getToken, listLookups, LookupListItem, resolveLookup, setToken } from "../lib/api";
 import { StatusBadge } from "./status-badge";
+import { ModeNotice } from "./mode-notice";
 
 const SAMPLE_CONTEXT = {
   selected_text: "Maya Johnson",
@@ -48,6 +49,9 @@ export function LookupShell() {
     setBusy(true);
     try {
       const resolved = await resolveLookup(SAMPLE_CONTEXT);
+      if (!resolved.candidates.length) {
+        throw new Error("No matching prospect found. No synthetic match was substituted.");
+      }
       await createLookup({
         lookup_id: resolved.lookup_id,
         candidate_id: resolved.selected_candidate?.id || resolved.candidates[0]?.id,
@@ -83,7 +87,7 @@ export function LookupShell() {
           </div>
           <div className="actions">
             <button className="btn" onClick={() => void runSampleLookup()} disabled={busy}>
-              {busy ? "Running..." : "Run sample lookup"}
+              {busy ? "Running..." : "Look up example name"}
             </button>
             <button
               className="btn secondary"
@@ -106,6 +110,7 @@ export function LookupShell() {
           {items.map((item) => (
             <Link className="list-item" key={item.id} href={`/lookups/${item.id}`}>
               <h4>{item.selected_text}</h4>
+              <ModeNotice mode={item.source_mode} />
               <p className="muted">{item.quick_brief_json?.summary || item.page_title || "Pending enrichment"}</p>
               <div className="meta">
                 <StatusBadge label={item.quick_status} />

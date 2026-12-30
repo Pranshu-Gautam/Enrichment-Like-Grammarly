@@ -3,7 +3,9 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, model_validator
+
+from app.services.trust import SourceMode, contact_tier, source_mode
 
 
 class WorkspaceRead(BaseModel):
@@ -66,6 +68,7 @@ class CandidateRead(BaseModel):
 
 class ResolveResponse(BaseModel):
     lookup_id: str
+    source_mode: SourceMode
     auto_selected: bool
     selected_candidate: CandidateRead | None = None
     candidates: list[CandidateRead]
@@ -87,6 +90,11 @@ class ContactMethodRead(BaseModel):
 
     model_config = ConfigDict(from_attributes=True)
 
+    @model_validator(mode="after")
+    def conservative_tier(self) -> "ContactMethodRead":
+        self.confidence_tier = contact_tier(self.confidence_tier, self.provider)
+        return self
+
 
 class SourceDocumentRead(BaseModel):
     id: str
@@ -98,6 +106,11 @@ class SourceDocumentRead(BaseModel):
     credibility: str
 
     model_config = ConfigDict(from_attributes=True)
+
+    @model_validator(mode="after")
+    def conservative_credibility(self) -> "SourceDocumentRead":
+        self.credibility = "demo" if source_mode(self.provider) == "demo" else "unassessed"
+        return self
 
 
 class ResearchFindingRead(BaseModel):
@@ -121,9 +134,18 @@ class CRMExportRead(BaseModel):
 
     model_config = ConfigDict(from_attributes=True)
 
+    @model_validator(mode="after")
+    def legacy_demo_export(self) -> "CRMExportRead":
+        mode = source_mode((self.payload_json.get("notes") or {}).get("source_mode"))
+        if mode == "demo" or str(self.result_json.get("id", "")).startswith("demo-"):
+            self.status = "demo"
+            self.external_object_id = None
+        return self
+
 
 class LookupListItem(BaseModel):
     id: str
+    source_mode: SourceMode = "unknown"
     selected_text: str
     page_title: str
     resolved_status: str
@@ -139,6 +161,7 @@ class LookupListItem(BaseModel):
 
 class LookupDetail(BaseModel):
     id: str
+    source_mode: SourceMode
     selected_text: str
     page_url: str
     page_title: str
@@ -190,3 +213,6 @@ class IntegrationStatusRead(BaseModel):
     perplexity: bool
     hubspot: bool
     queue_mode: str
+    research_mode: SourceMode
+    research_ready: bool
+    hubspot_mode: str

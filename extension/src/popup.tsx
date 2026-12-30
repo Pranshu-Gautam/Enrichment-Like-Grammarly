@@ -1,7 +1,7 @@
 import { FormEvent, StrictMode, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "./main.css";
-import { createLookup, deepenLookup, getLookup, login, LookupDetail, register, resolveLookup, SelectionPayload, signOut, syncLookup } from "./lib/api";
+import { createLookup, deepenLookup, getLookup, getIntegrationStatus, IntegrationStatus, login, LookupDetail, register, resolveLookup, SelectionPayload, signOut, syncLookup } from "./lib/api";
 
 type Candidate = {
   id: string;
@@ -10,7 +10,16 @@ type Candidate = {
   company?: string | null;
   summary: string;
   confidence: number;
+  provider: string;
 };
+
+function ModeNotice({ mode }: { mode?: string }) {
+  return <p className="status warning" role="note">{mode === "demo"
+    ? "Demo data — synthetic examples, not verified research. CRM actions are previews only."
+    : mode === "live"
+      ? "Live research — provider output is not independently verified."
+      : "Research mode unknown. Treat results as unverified; start a new lookup before syncing."}</p>;
+}
 
 function App() {
   const [selection, setSelection] = useState<SelectionPayload | null>(null);
@@ -21,6 +30,8 @@ function App() {
   const [detail, setDetail] = useState<LookupDetail | null>(null);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
+  const [integrations, setIntegrations] = useState<IntegrationStatus | null>(null);
+  const [resolvedMode, setResolvedMode] = useState<string>("unknown");
 
   async function captureSelectionFromActiveTab(): Promise<SelectionPayload | null> {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
@@ -34,7 +45,7 @@ function App() {
 
         function getContainerText(selection: Selection): string {
           const parent = selection.anchorNode?.parentElement;
-          const container = parent?.closest("article, main, section, div") || document.body;
+          const container = parent?.closest<HTMLElement>("article, main, section, div") || document.body;
           return (container.innerText || document.body.innerText || "").replace(/\s+/g, " ").trim();
         }
 
@@ -90,6 +101,7 @@ function App() {
   useEffect(() => {
     void chrome.storage.local.get(["currentSelection"]).then((value) => setSelection(value.currentSelection || null));
     void chrome.storage.local.get(["token"]).then((value) => setToken(value.token || ""));
+    void getIntegrationStatus().then(setIntegrations).catch(() => setError("Research mode unavailable. Check the API connection."));
   }, []);
 
   async function handleAuthSubmit(event: FormEvent<HTMLFormElement>) {
@@ -127,7 +139,14 @@ function App() {
     setError("");
     try {
       const resolved = await resolveLookup(selection);
+      setResolvedMode(resolved.source_mode);
+      setDetail(null);
+      setCandidates([]);
       setLookupId(resolved.lookup_id);
+      if (!resolved.candidates.length) {
+        setError("No matching prospect found. Try a more specific name or page.");
+        return;
+      }
       if (resolved.selected_candidate || resolved.auto_selected) {
         const detailResponse = await createLookup(resolved.lookup_id, resolved.selected_candidate?.id || resolved.candidates[0]?.id);
         setDetail(detailResponse);
@@ -177,8 +196,8 @@ function App() {
     }
     setBusy("sync");
     try {
-      await syncLookup(detail.id);
-      setDetail({ ...detail, hubspot_status: "completed" });
+      const result = await syncLookup(detail.id);
+      setDetail({ ...detail, hubspot_status: result.lookup_status });
     } catch (syncError) {
       setError(syncError instanceof Error ? syncError.message : "HubSpot sync failed");
     } finally {
@@ -227,6 +246,9 @@ function App() {
 
   return (
     <div className="app">
+      {integrations ? (integrations.research_ready ? <ModeNotice mode={integrations.research_mode} />
+        : <p className="status danger" role="status">Live research unavailable — provider credentials are missing.</p>)
+        : <p className="status warning" role="status">Research mode unavailable until the API responds.</p>}
       <div className="panel stack">
         <div className="actions" style={{ justifyContent: "space-between" }}>
           <div>
@@ -263,6 +285,7 @@ function App() {
       {candidates.length ? (
         <div className="panel stack">
           <h3>Pick the right person</h3>
+          <ModeNotice mode={resolvedMode} />
           <div className="list">
             {candidates.map((candidate) => (
               <div className="list-item stack" key={candidate.id}>
@@ -272,7 +295,7 @@ function App() {
                     {candidate.role || "Prospect"} {candidate.company ? `at ${candidate.company}` : ""}
                   </p>
                 </div>
-                <span className="pill">{Math.round(candidate.confidence * 100)}% confidence</span>
+                <span className="pill">{candidate.provider === "synthetic" ? "Demo candidate" : "Provider match — unverified"}</span>
                 <button className="btn" disabled={busy === "lookup"} onClick={() => void chooseCandidate(candidate.id)}>
                   Use this match
                 </button>
@@ -285,10 +308,11 @@ function App() {
       {detail ? (
         <>
           <div className="panel stack">
+            <ModeNotice mode={detail.source_mode} />
             <div className="actions">
               <span className="status">{detail.quick_status}</span>
               <span className="status warning">{detail.deep_status}</span>
-              <span className="status">{detail.hubspot_status}</span>
+              <span className="status warning">{detail.hubspot_status === "demo" ? "demo preview — nothing sent" : detail.hubspot_status}</span>
             </div>
             <div>
               <h3>{detail.quick_brief_json.person?.full_name || selection?.selectedText}</h3>
@@ -305,8 +329,8 @@ function App() {
               <button className="btn warning" disabled={busy === "deepen"} onClick={() => void handleDeepen()}>
                 {busy === "deepen" ? "Running..." : "Deepen"}
               </button>
-              <button className="btn" disabled={busy === "sync"} onClick={() => void handleSync()}>
-                {busy === "sync" ? "Syncing..." : "HubSpot sync"}
+              <button className="btn" disabled={busy === "sync" || detail.source_mode === "unknown"} onClick={() => void handleSync()}>
+                {busy === "sync" ? "Working..." : detail.source_mode === "demo" || integrations?.hubspot_mode === "demo" ? "Preview HubSpot export" : "HubSpot sync"}
               </button>
             </div>
           </div>
@@ -326,6 +350,7 @@ function App() {
 
           {detail.deep_dossier_json.headline ? (
             <div className="panel stack">
+              <ModeNotice mode={detail.deep_dossier_json.source_mode} />
               <h3>{detail.deep_dossier_json.headline}</h3>
               <div className="list">
                 {(detail.deep_dossier_json.recommended_outreach || []).map((item) => (

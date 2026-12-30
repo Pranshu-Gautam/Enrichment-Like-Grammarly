@@ -19,4 +19,6 @@ backend/*.db
 backend/*.sqlite3
 backend/tests/test.db
 web/.next/
+web/playwright-report/
+web/test-results/
 extension/dist/

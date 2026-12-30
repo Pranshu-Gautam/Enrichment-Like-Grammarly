@@ -8,14 +8,22 @@ from sqlmodel import Session, select
 from app.core.settings import get_settings
 from app.models import ContactMethod, Lookup
 from app.services.lookup_engine import create_hubspot_export
+from app.services.trust import ResearchModeError, contact_tier, lookup_source_mode
 
 
 def sync_lookup_to_hubspot(session: Session, lookup: Lookup, include_inferred: bool = False) -> dict[str, Any]:
+    settings = get_settings()
+    mode = lookup_source_mode(session, lookup)
+    if mode == "unknown":
+        raise ResearchModeError("Research mode is unknown. Run a new lookup before syncing.")
+    preview = mode == "demo" or settings.research_mode == "demo"
+    if not preview and not settings.hubspot_access_token:
+        raise ResearchModeError("Live HubSpot sync requires HUBSPOT_ACCESS_TOKEN. No data was sent.", 503)
     contacts = session.exec(select(ContactMethod).where(ContactMethod.lookup_id == lookup.id)).all()
     allowed_tiers = {"verified", "provider-sourced"}
     if include_inferred:
         allowed_tiers.add("inferred")
-    chosen_contacts = [contact for contact in contacts if contact.confidence_tier in allowed_tiers]
+    chosen_contacts = [contact for contact in contacts if contact_tier(contact.confidence_tier, contact.provider, mode) in allowed_tiers]
     quick_brief = lookup.quick_brief_json or {}
     person = quick_brief.get("person", {})
     payload = {
@@ -30,19 +38,18 @@ def sync_lookup_to_hubspot(session: Session, lookup: Lookup, include_inferred: b
         "notes": {
             "summary": quick_brief.get("summary", ""),
             "talking_points": quick_brief.get("talking_points", []),
-            "source_mode": quick_brief.get("source_mode", "synthetic"),
+            "source_mode": mode,
         },
     }
-    settings = get_settings()
-    if not settings.hubspot_access_token:
+    if preview:
         export = create_hubspot_export(
             session,
             lookup,
             payload,
-            {"id": f"demo-{lookup.id}", "message": "Synthetic sync completed because HUBSPOT_ACCESS_TOKEN is unset."},
-            "completed",
+            {"source_mode": "demo", "message": "Demo preview only. No data was sent to HubSpot."},
+            "demo",
         )
-        return {"export": export, "status": "completed"}
+        return {"export": export, "status": "demo"}
     result = _upsert_hubspot_contact(settings.hubspot_access_token, payload)
     export = create_hubspot_export(session, lookup, payload, result, "completed")
     return {"export": export, "status": "completed"}

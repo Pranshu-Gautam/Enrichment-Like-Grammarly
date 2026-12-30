@@ -6,6 +6,7 @@ from sqlmodel import Session, select
 
 from app.models import CRMExport, Candidate, ContactMethod, Lookup, ResearchFinding, SourceDocument
 from app.services.providers import ResearchProvider
+from app.services.trust import require_matching_mode
 
 
 provider = ResearchProvider()
@@ -28,8 +29,9 @@ def resolve_lookup(session: Session, lookup: Lookup) -> tuple[list[Candidate], b
         )
         session.add(candidate)
         candidates.append(candidate)
-    lookup.resolved_status = "resolved"
-    auto_selected = len(seeds) == 1 or (seeds and seeds[0].confidence >= 0.86 and (len(seeds) == 1 or seeds[0].confidence - seeds[1].confidence > 0.15))
+    lookup.quick_brief_json = {"source_mode": provider.settings.research_mode}
+    lookup.resolved_status = "resolved" if seeds else "no_matches"
+    auto_selected = bool(len(seeds) == 1 or (seeds and seeds[0].confidence >= 0.86 and seeds[0].confidence - seeds[1].confidence > 0.15))
     if auto_selected and candidates:
         candidates[0].is_selected = True
         lookup.selected_candidate_id = candidates[0].id
@@ -70,7 +72,7 @@ def _store_sources(session: Session, lookup_id: str, sources: list[object], exis
 
 
 def run_quick_enrichment(session: Session, lookup: Lookup, candidate: Candidate) -> Lookup:
-    _clear_existing_research(session, lookup.id)
+    require_matching_mode(session, lookup, provider.settings.research_mode)
     quick = provider.build_quick_research(
         candidate.full_name,
         candidate.role or "",
@@ -80,6 +82,7 @@ def run_quick_enrichment(session: Session, lookup: Lookup, candidate: Candidate)
         lookup.page_title,
         lookup.context_snippet,
     )
+    _clear_existing_research(session, lookup.id)
     candidate.role = quick.role or candidate.role
     candidate.company = quick.company or candidate.company
     candidate.linkedin_url = quick.linkedin_url or candidate.linkedin_url
@@ -122,9 +125,13 @@ def run_quick_enrichment(session: Session, lookup: Lookup, candidate: Candidate)
             "verified": len([contact for contact in quick.contacts if contact.confidence_tier == "verified"]),
             "provider_sourced": len([contact for contact in quick.contacts if contact.confidence_tier == "provider-sourced"]),
             "inferred": len([contact for contact in quick.contacts if contact.confidence_tier == "inferred"]),
+            "unverified": len([contact for contact in quick.contacts if contact.confidence_tier == "unverified"]),
+            "demo": len([contact for contact in quick.contacts if contact.confidence_tier == "demo"]),
         },
     }
     lookup.quick_status = "completed"
+    lookup.deep_dossier_json = {}
+    lookup.deep_status = "not_started"
     lookup.last_error = None
     lookup.selected_candidate_id = candidate.id
     lookup.updated_at = datetime.now(timezone.utc)
@@ -135,6 +142,7 @@ def run_quick_enrichment(session: Session, lookup: Lookup, candidate: Candidate)
 
 
 def run_deep_enrichment(session: Session, lookup: Lookup) -> Lookup:
+    require_matching_mode(session, lookup, provider.settings.research_mode)
     candidate = session.get(Candidate, lookup.selected_candidate_id) if lookup.selected_candidate_id else None
     if not candidate:
         raise ValueError("Lookup has no selected candidate")

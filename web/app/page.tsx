@@ -36,7 +36,7 @@ export default function HomePage() {
             </div>
             <div className="kpi">
               <span className="muted">Contact tiers</span>
-              <strong>3 levels</strong>
+              <strong>Explicit</strong>
             </div>
           </div>
         </div>

@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import type { ReactNode } from "react";
 import "./globals.css";
+import { ResearchModeBanner } from "../components/mode-notice";
 
 export const metadata: Metadata = {
   title: "Instant Prospect Lookup",
@@ -24,6 +25,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
               <Link href="/settings">Settings</Link>
             </nav>
           </header>
+          <ResearchModeBanner />
           {children}
         </div>
       </body>

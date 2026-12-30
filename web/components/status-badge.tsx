@@ -9,10 +9,10 @@ export function StatusBadge({ label }: Props) {
       ? "status danger"
       : normalized.includes("queued") || normalized.includes("running")
         ? "status warning"
-        : normalized.includes("not_started")
+        : ["demo", "inferred", "unverified", "unknown", "unassessed", "provider-sourced", "missing", "no_matches"].includes(normalized) || normalized.includes("not_started")
           ? "status neutral"
           : "status";
 
-  return <span className={className}>{label.replaceAll("_", " ")}</span>;
+  return <span className={className}>{normalized === "demo" ? "demo / preview" : label.replaceAll("_", " ")}</span>;
 }
 

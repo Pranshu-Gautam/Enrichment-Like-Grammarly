@@ -35,4 +35,7 @@ def integration_status() -> IntegrationStatusRead:
         perplexity=bool(settings.perplexity_api_key),
         hubspot=bool(settings.hubspot_access_token),
         queue_mode=settings.queue_mode,
+        research_mode=settings.research_mode,
+        research_ready=settings.research_mode == "demo" or bool(settings.perplexity_api_key),
+        hubspot_mode="demo" if settings.research_mode == "demo" else ("live" if settings.hubspot_access_token else "unavailable"),
     )

@@ -8,6 +8,7 @@ export type AuthResponse = {
 
 export type LookupListItem = {
   id: string;
+  source_mode: "demo" | "live" | "unknown";
   selected_text: string;
   page_title: string;
   resolved_status: string;
@@ -35,6 +36,7 @@ export type Candidate = {
 
 export type LookupDetail = {
   id: string;
+  source_mode: "demo" | "live" | "unknown";
   selected_text: string;
   page_url: string;
   page_title: string;
@@ -48,10 +50,11 @@ export type LookupDetail = {
     person?: { full_name?: string; role?: string; company?: string; linkedin_url?: string };
     talking_points?: string[];
     recent_signals?: string[];
-    contact_summary?: { verified?: number; provider_sourced?: number; inferred?: number };
+    contact_summary?: { verified?: number; provider_sourced?: number; inferred?: number; unverified?: number; demo?: number };
     source_mode?: string;
   };
   deep_dossier_json: {
+    source_mode?: string;
     headline?: string;
     career_timeline?: string[];
     likely_priorities?: string[];
@@ -102,6 +105,7 @@ export type LookupDetail = {
 
 export type ResolveResponse = {
   lookup_id: string;
+  source_mode: "demo" | "live" | "unknown";
   auto_selected: boolean;
   selected_candidate?: Candidate | null;
   candidates: Candidate[];
@@ -111,6 +115,9 @@ export type IntegrationStatus = {
   perplexity: boolean;
   hubspot: boolean;
   queue_mode: string;
+  research_mode: "demo" | "live" | "unknown";
+  research_ready: boolean;
+  hubspot_mode: "demo" | "live" | "unavailable";
 };
 
 export type WorkspaceSettings = {

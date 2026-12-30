@@ -6,9 +6,12 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlmodel import Session, select
 
 from app.api.deps import get_current_user, get_db
+from app.core.settings import get_settings
 from app.models import CRMExport, Candidate, ContactMethod, Lookup, ResearchFinding, SourceDocument, User
 from app.schemas import (
     CandidateRead,
+    ContactMethodRead,
+    CRMExportRead,
     DeepenResponse,
     HubSpotSyncRequest,
     HubSpotSyncResponse,
@@ -21,6 +24,7 @@ from app.schemas import (
 from app.services.hubspot import sync_lookup_to_hubspot
 from app.services.lookup_engine import resolve_lookup, run_quick_enrichment
 from app.services.queue import enqueue_deep_research
+from app.services.trust import ResearchModeError, contact_tier, lookup_source_mode, require_matching_mode, source_mode
 
 
 router = APIRouter(prefix="/lookups", tags=["lookups"])
@@ -33,14 +37,34 @@ def _get_lookup_for_user(session: Session, lookup_id: str, user: User) -> Lookup
     return lookup
 
 
+def _read_brief(lookup: Lookup, mode: str, contacts: list[ContactMethodRead]) -> dict:
+    brief = dict(lookup.quick_brief_json or {})
+    brief["source_mode"] = mode
+    brief["contact_summary"] = {
+        key.replace("-", "_"): sum(contact_tier(contact.confidence_tier, contact.provider, mode) == key for contact in contacts)
+        for key in ("verified", "provider-sourced", "inferred", "unverified", "demo")
+    }
+    return brief
+
+
 def _assemble_lookup_detail(session: Session, lookup: Lookup) -> LookupDetail:
     candidates = session.exec(select(Candidate).where(Candidate.lookup_id == lookup.id).order_by(Candidate.confidence.desc())).all()
     contacts = session.exec(select(ContactMethod).where(ContactMethod.lookup_id == lookup.id)).all()
     sources = session.exec(select(SourceDocument).where(SourceDocument.lookup_id == lookup.id)).all()
     findings = session.exec(select(ResearchFinding).where(ResearchFinding.lookup_id == lookup.id)).all()
     exports = session.exec(select(CRMExport).where(CRMExport.lookup_id == lookup.id)).all()
+    mode = lookup_source_mode(session, lookup)
+    contact_reads = [ContactMethodRead.model_validate(contact) for contact in contacts]
+    for contact in contact_reads:
+        contact.confidence_tier = contact_tier(contact.confidence_tier, contact.provider, mode)
+    brief = _read_brief(lookup, mode, contact_reads)
+    dossier = dict(lookup.deep_dossier_json or {})
+    if dossier:
+        dossier["source_mode"] = "demo" if mode == "demo" else source_mode(dossier.get("source_mode"))
+    export_reads = [CRMExportRead.model_validate(export) for export in sorted(exports, key=lambda row: row.created_at)]
     return LookupDetail(
         id=lookup.id,
+        source_mode=mode,
         selected_text=lookup.selected_text,
         page_url=lookup.page_url,
         page_title=lookup.page_title,
@@ -48,17 +72,17 @@ def _assemble_lookup_detail(session: Session, lookup: Lookup) -> LookupDetail:
         resolved_status=lookup.resolved_status,
         quick_status=lookup.quick_status,
         deep_status=lookup.deep_status,
-        hubspot_status=lookup.hubspot_status,
-        quick_brief_json=lookup.quick_brief_json,
-        deep_dossier_json=lookup.deep_dossier_json,
+        hubspot_status=export_reads[-1].status if export_reads else lookup.hubspot_status,
+        quick_brief_json=brief,
+        deep_dossier_json=dossier,
         last_error=lookup.last_error,
         created_at=lookup.created_at,
         updated_at=lookup.updated_at,
         candidates=[CandidateRead.model_validate(candidate) for candidate in candidates],
-        contacts=contacts,
+        contacts=contact_reads,
         sources=sources,
         findings=findings,
-        crm_exports=exports,
+        crm_exports=export_reads,
     )
 
 
@@ -72,6 +96,7 @@ def resolve(payload: ResolveRequest, session: Session = Depends(get_db), user: U
         page_title=payload.page_title,
         context_snippet=payload.context_snippet,
         resolved_status="running",
+        quick_brief_json={"source_mode": get_settings().research_mode},
     )
     session.add(lookup)
     session.commit()
@@ -84,10 +109,11 @@ def resolve(payload: ResolveRequest, session: Session = Depends(get_db), user: U
         lookup.updated_at = datetime.now(timezone.utc)
         session.add(lookup)
         session.commit()
-        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+        raise HTTPException(status_code=exc.status_code if isinstance(exc, ResearchModeError) else status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
     selected = next((candidate for candidate in candidates if candidate.is_selected), None)
     return ResolveResponse(
         lookup_id=lookup.id,
+        source_mode=lookup_source_mode(session, lookup),
         auto_selected=auto_selected,
         selected_candidate=CandidateRead.model_validate(selected) if selected else None,
         candidates=[CandidateRead.model_validate(candidate) for candidate in candidates],
@@ -97,6 +123,10 @@ def resolve(payload: ResolveRequest, session: Session = Depends(get_db), user: U
 @router.post("", response_model=LookupDetail)
 def create_lookup(payload: StartLookupRequest, session: Session = Depends(get_db), user: User = Depends(get_current_user)) -> LookupDetail:
     lookup = _get_lookup_for_user(session, payload.lookup_id, user)
+    try:
+        require_matching_mode(session, lookup, get_settings().research_mode)
+    except ResearchModeError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
     candidates = session.exec(select(Candidate).where(Candidate.lookup_id == lookup.id)).all()
     if not candidates:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Lookup must be resolved before enrichment")
@@ -126,7 +156,7 @@ def create_lookup(payload: StartLookupRequest, session: Session = Depends(get_db
         lookup.updated_at = datetime.now(timezone.utc)
         session.add(lookup)
         session.commit()
-        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+        raise HTTPException(status_code=exc.status_code if isinstance(exc, ResearchModeError) else status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
     refreshed = _get_lookup_for_user(session, lookup.id, user)
     return _assemble_lookup_detail(session, refreshed)
 
@@ -136,7 +166,17 @@ def list_lookups(session: Session = Depends(get_db), user: User = Depends(get_cu
     lookups = session.exec(
         select(Lookup).where(Lookup.workspace_id == user.workspace_id).order_by(Lookup.updated_at.desc())
     ).all()
-    return [LookupListItem.model_validate(lookup) for lookup in lookups]
+    results = []
+    for lookup in lookups:
+        item = LookupListItem.model_validate(lookup)
+        item.source_mode = lookup_source_mode(session, lookup)
+        contacts = session.exec(select(ContactMethod).where(ContactMethod.lookup_id == lookup.id)).all()
+        item.quick_brief_json = _read_brief(lookup, item.source_mode, [ContactMethodRead.model_validate(contact) for contact in contacts])
+        exports = session.exec(select(CRMExport).where(CRMExport.lookup_id == lookup.id).order_by(CRMExport.created_at.desc())).first()
+        if exports:
+            item.hubspot_status = CRMExportRead.model_validate(exports).status
+        results.append(item)
+    return results
 
 
 @router.get("/{lookup_id}", response_model=LookupDetail)
@@ -148,8 +188,12 @@ def get_lookup(lookup_id: str, session: Session = Depends(get_db), user: User = 
 @router.post("/{lookup_id}/deepen", response_model=DeepenResponse)
 def deepen_lookup(lookup_id: str, session: Session = Depends(get_db), user: User = Depends(get_current_user)) -> DeepenResponse:
     lookup = _get_lookup_for_user(session, lookup_id, user)
-    if not lookup.selected_candidate_id:
+    if not lookup.selected_candidate_id or lookup.quick_status != "completed":
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Quick enrichment must finish first")
+    try:
+        require_matching_mode(session, lookup, get_settings().research_mode)
+    except ResearchModeError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
     lookup.deep_status = "queued"
     lookup.updated_at = datetime.now(timezone.utc)
     session.add(lookup)
@@ -174,7 +218,10 @@ def hubspot_sync(
     lookup = _get_lookup_for_user(session, lookup_id, user)
     if lookup.quick_status != "completed":
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Quick enrichment must complete before sync")
-    result = sync_lookup_to_hubspot(session, lookup, include_inferred=payload.include_inferred)
+    try:
+        result = sync_lookup_to_hubspot(session, lookup, include_inferred=payload.include_inferred)
+    except ResearchModeError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
     export = result["export"]
     refreshed = _get_lookup_for_user(session, lookup_id, user)
     return HubSpotSyncResponse(export=export, lookup_status=refreshed.hubspot_status)

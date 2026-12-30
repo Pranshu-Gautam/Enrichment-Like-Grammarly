@@ -4,6 +4,24 @@ Chrome extension plus web console for sales reps who want to highlight a person'
 
 This repository is a working beta, not a finished production product. The UI, API, extension, and data model are in place, but a meaningful part of the research stack is still synthetic or stubbed.
 
+## Explicit research modes and trust labels
+
+Set `RESEARCH_MODE=demo` or `RESEARCH_MODE=live` on the API **and worker**, then restart both. The default is `live`; `.env.example` explicitly selects `demo` for local evaluation. Existing `.env` files must choose a mode explicitly if demo behavior is desired.
+
+| Configuration | Research | HubSpot action |
+| --- | --- | --- |
+| `RESEARCH_MODE=demo` | Labeled synthetic examples; no research-provider calls, even if a key exists | Demo preview only; no external writes, even if a token exists |
+| `RESEARCH_MODE=live` with a research key | Perplexity output, labeled as not independently verified | Live export requires a HubSpot token and a live lookup |
+| `RESEARCH_MODE=live` without a research key | Clear HTTP 503; no synthetic fallback | Existing live lookups still require a HubSpot token |
+| Demo lookup opened after switching to live | Remains demo | Preview only; it cannot be exported live |
+| Saved lookup with unknown provenance | Shown as unknown | Export blocked; start a new lookup |
+
+Empty live candidate results return `no_matches`. Provider errors are errors, never demo results. Quick/deep enrichment cannot mix records from different modes; start a new lookup after switching modes. Mode metadata is stored in the existing result JSON, so this change does not require a database schema migration.
+
+Contact labels are `provider-sourced`, `inferred`, `unverified`, or `demo`. Provider-sourced means returned by the research provider; it is not independent verification. Missing/unrecognized confidence and historical `verified` labels become unverified. Synthetic contacts always display as demo. The current pipeline has no independent contact verifier and does not issue verified labels. Source credibility is unassessed, rather than inferred from HTTPS. Live research no longer fabricates profile slugs or generates email patterns from arbitrary search-result domains.
+
+Older synthetic records and old completed demo exports are interpreted conservatively when read, without rewriting stored history. Their display labels and summary counts are corrected, and CRM export checks use the same trust rules. Claims still need the claim-specific evidence work described in the roadmap below.
+
 ## What exists today
 
 - `backend/`
@@ -22,10 +40,10 @@ This repository is a working beta, not a finished production product. The UI, AP
 The app builds and the automated API smoke test passes, but the product is only partially real:
 
 - Candidate resolution, quick research, and deep dossier generation now run through Perplexity when `PERPLEXITY_API_KEY` is configured.
-- Demo mode still falls back to synthetic data when Perplexity is not configured.
+- Explicit demo mode returns labeled synthetic data. Missing credentials in live mode cause an error.
 - Contact data is still limited because the app is intentionally not using a dedicated contact database in this version.
 - Workspace host restrictions exist in settings, but they are not enforced by the extension yet.
-- HubSpot sync works in demo mode when no token is present and performs a limited contact upsert when a token is configured.
+- HubSpot actions preview in demo mode and for saved demo records. Live sync requires a token and performs a limited contact upsert.
 
 If you want a stronger production product, the next engineering step is to harden the Perplexity-backed pipeline and improve source mapping, failure handling, and contact quality.
 
@@ -227,8 +245,9 @@ That means the code compiles and basic API flow works in test mode. It does not 
 ### Required for local demo
 
 - `JWT_SECRET`
+- `RESEARCH_MODE=demo` (explicit opt-in)
 
-Everything else can be empty if you are okay with demo/synthetic mode.
+Provider and CRM credentials can be empty in explicit demo mode.
 
 ### Optional integrations
 
@@ -238,13 +257,15 @@ Everything else can be empty if you are okay with demo/synthetic mode.
 - `PERPLEXITY_DEEP_PRESET`
 - `HUBSPOT_ACCESS_TOKEN`
 
+`PERPLEXITY_API_KEY` is required for live research; `HUBSPOT_ACCESS_TOKEN` is required for live CRM writes. Supplying keys does not change `RESEARCH_MODE`.
+
 ## Why it currently feels broken
 
 The main problem is not compile failure. The main problem is that the product promise is ahead of the real enrichment pipeline.
 
 ### Specific reasons
 
-- The extension and UI work, but the backend often returns synthetic research instead of live evidence.
+- Demo mode deliberately returns synthetic research; live mode must be configured separately.
 - Deep research is better than before, but source-to-claim mapping is still fairly shallow.
 - Contact confidence tiers exist in the model, but Perplexity alone is not a full contact enrichment system.
 - Structured-output failures from Perplexity still need stronger retry and fallback logic for production use.
@@ -350,7 +371,23 @@ Check:
 
 ### Data looks fake or repetitive
 
-That is expected in demo mode when `PERPLEXITY_API_KEY` is missing or when the app falls back to synthetic data.
+That is expected only in explicitly selected demo mode. Live mode does not fall back to synthetic data.
+
+## Trust regression tests
+
+Use Python 3.12 for the pinned backend dependencies. From the repository root:
+
+```bash
+python -m pytest backend/tests -q
+cd web
+npm ci
+npx playwright install chromium
+# Install extension dependencies once before running the browser suite:
+npm --prefix ../extension ci
+npm run test:trust
+```
+
+The browser command builds both clients (including extension TypeScript checks), then tests console mode notices, unverified labels, unknown-mode blocking, empty candidate results, and the compiled popup's CRM preview status. Browser tests stub API responses and Chrome storage APIs; they do not replace manually loading the packaged extension in Chrome. Backend tests use an isolated temporary database and stub external services, including successful live provider/CRM responses, so no real CRM writes or paid research requests occur in tests.
 
 ## Short verdict
 

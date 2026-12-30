@@ -1,16 +1,4 @@
-import os
-from pathlib import Path
-import sys
 from uuid import uuid4
-
-test_db = Path(__file__).resolve().parent / "test.db"
-if test_db.exists():
-    test_db.unlink()
-
-os.environ["DATABASE_URL"] = f"sqlite:///{test_db}"
-os.environ["QUEUE_MODE"] = "inline"
-os.environ["JWT_SECRET"] = "test-secret"
-sys.path.append(str(Path(__file__).resolve().parents[1]))
 
 from fastapi.testclient import TestClient
 
@@ -70,7 +58,10 @@ def test_lookup_flow() -> None:
 
     sync = client.post(f"/v1/lookups/{lookup_id}/hubspot-sync", headers=headers, json={"include_inferred": False})
     assert sync.status_code == 200
-    assert sync.json()["lookup_status"] == "completed"
+    assert sync.json()["lookup_status"] == "demo"
+    assert quick.json()["source_mode"] == "demo"
+    assert all(contact["confidence_tier"] == "demo" for contact in quick.json()["contacts"])
+    assert sync.json()["export"]["external_object_id"] is None
 
 
 def test_cors_preflight_allows_loopback_web_origin() -> None:
@@ -88,7 +79,7 @@ def test_cors_preflight_allows_loopback_web_origin() -> None:
 def test_integration_status_shape() -> None:
     response = client.get("/v1/settings/integrations")
     assert response.status_code == 200
-    assert response.json().keys() == {"perplexity", "hubspot", "queue_mode"}
+    assert response.json() == {"perplexity": False, "hubspot": False, "queue_mode": "inline", "research_mode": "demo", "research_ready": True, "hubspot_mode": "demo"}
 
 
 def test_resolve_failure_marks_lookup_failed(monkeypatch) -> None:

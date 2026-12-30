@@ -7,7 +7,7 @@ import { StatusBadge } from "../../components/status-badge";
 const DEFAULT_SETTINGS: WorkspaceSettings = {
   hubspot_default_owner: "",
   sync_inferred_contacts: false,
-  allowed_host_patterns: ["linkedin.com", "company websites"],
+  allowed_host_patterns: ["linkedin.com"],
 };
 
 export default function SettingsPage() {
@@ -54,6 +54,7 @@ export default function SettingsPage() {
             placeholder="HubSpot owner id"
           />
           <textarea
+            aria-label="Allowed site hostnames"
             value={settings.allowed_host_patterns.join("\n")}
             onChange={(event) =>
               setSettings({
@@ -65,6 +66,7 @@ export default function SettingsPage() {
               })
             }
           />
+          <p className="muted">One hostname per line, such as linkedin.com or example.com. Each rule includes that host and its subdomains. The extension asks for site access separately.</p>
           <label className="pill">
             <input
               checked={settings.sync_inferred_contacts}

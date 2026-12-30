@@ -12,7 +12,9 @@ router = APIRouter(prefix="/settings", tags=["settings"])
 
 @router.get("/workspace", response_model=WorkspaceSettingsRead)
 def get_workspace_settings(workspace: Workspace = Depends(get_current_workspace)) -> WorkspaceSettingsRead:
-    return WorkspaceSettingsRead(**workspace.settings_json)
+    settings = WorkspaceSettingsRead(**workspace.settings_json)
+    settings.allowed_host_patterns = [rule for rule in settings.allowed_host_patterns if rule != "company websites"]
+    return settings
 
 
 @router.put("/workspace", response_model=WorkspaceSettingsRead)

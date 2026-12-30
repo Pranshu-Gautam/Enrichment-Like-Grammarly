@@ -18,8 +18,9 @@ function detail(mode: Mode) {
   };
 }
 
-async function mockApi(page: Page, mode: Mode, options: { ready?: boolean; empty?: boolean } = {}) {
+async function mockApi(page: Page, mode: Mode, options: { ready?: boolean; empty?: boolean; dossier?: boolean } = {}) {
   const record = detail(mode);
+  if (options.dossier) Object.assign(record, { findings: [{ id: "finding-1", title: "Leadership appointment", detail: "Alex leads the team.", category: "role", evidence_status: "source_matched", evidence: [{ source_url: "https://acme.test/news", quote: "Alex was appointed to lead the team." }] }], deep_dossier_json: { headline: "A fuller dossier", source_mode: mode, career_timeline: ["Current role at Acme"], likely_priorities: ["A hypothesis about growth"], pain_points: ["Needs further research"], relationship_signals: ["No relationship established"], recommended_outreach: [] } });
   const calls: string[] = [];
   await page.route("**/v1/**", async (route) => {
     const path = new URL(route.request().url()).pathname;
@@ -120,4 +121,32 @@ test("compiled popup handles empty live candidate results", async ({ page }) => 
   await page.getByRole("button", { name: "Resolve prospect" }).click();
   await expect(page.getByText("No matching prospect found. Try a more specific name or page.")).toBeVisible();
   expect(calls).not.toContain("POST /v1/lookups");
+});
+
+test("manual prospect form opens a researched brief", async ({ page }) => {
+  await mockApi(page, "demo");
+  await page.goto("/lookups");
+  await page.getByLabel("Full name", { exact: true }).fill("John Smith");
+  await page.getByLabel("Profile or company page", { exact: true }).fill("https://www.linkedin.com/in/john-smith");
+  await page.getByRole("button", { name: "Build prospect brief →" }).click();
+  await expect(page).toHaveURL(/lookups\/lookup-1/);
+});
+
+test("dossier exposes all sections and inspectable claim evidence", async ({ page }) => {
+  await mockApi(page, "live", { dossier: true });
+  await page.goto("/lookups/lookup-1");
+  await expect(page.getByText("Current role at Acme")).toBeVisible();
+  await expect(page.getByText("A hypothesis about growth")).toBeVisible();
+  await page.getByText("Inspect evidence (1)").click();
+  await expect(page.getByText("“Alex was appointed to lead the team.”")).toBeVisible();
+  await page.getByRole("button", { name: "Create starter draft" }).click();
+  await expect(page.getByLabel("Outreach draft")).toHaveValue(/Hi John/);
+});
+
+test("popup manifest requests persistent site access only as optional permissions", async () => {
+  const manifest = JSON.parse(await readFile(resolve("../extension/dist/manifest.json"), "utf8"));
+  expect(manifest.side_panel.default_path).toBe("src/popup.html");
+  expect(manifest.host_permissions).not.toContain("https://*/*");
+  expect(manifest.content_scripts).toBeUndefined();
+  expect(manifest.permissions).toContain("sidePanel");
 });

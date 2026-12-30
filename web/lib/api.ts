@@ -52,8 +52,10 @@ export type LookupDetail = {
     recent_signals?: string[];
     contact_summary?: { verified?: number; provider_sourced?: number; inferred?: number; unverified?: number; demo?: number };
     source_mode?: string;
+    claims?: EvidenceClaim[];
   };
   deep_dossier_json: {
+    claims?: EvidenceClaim[];
     source_mode?: string;
     headline?: string;
     career_timeline?: string[];
@@ -84,6 +86,9 @@ export type LookupDetail = {
     source_type: string;
     provider: string;
     credibility: string;
+    publisher?: string;
+    published_at?: string;
+    retrieved_at?: string;
   }>;
   findings: Array<{
     id: string;
@@ -91,6 +96,9 @@ export type LookupDetail = {
     title: string;
     detail: string;
     citations_json: string[];
+    evidence?: Array<{ source_url: string; quote: string }>;
+    evidence_status?: string;
+    is_hypothesis?: boolean;
   }>;
   crm_exports: Array<{
     id: string;
@@ -101,6 +109,12 @@ export type LookupDetail = {
     result_json: Record<string, unknown>;
     created_at: string;
   }>;
+};
+
+export type EvidenceClaim = {
+  title: string; detail: string; category: string;
+  evidence_status?: string; is_hypothesis?: boolean;
+  evidence?: Array<{ source_url: string; quote: string }>;
 };
 
 export type ResolveResponse = {
@@ -178,8 +192,8 @@ export function login(payload: { email: string; password: string }): Promise<Aut
   return request<AuthResponse>("/v1/auth/login", { method: "POST", body: JSON.stringify(payload) });
 }
 
-export function listLookups(): Promise<LookupListItem[]> {
-  return request<LookupListItem[]>("/v1/lookups");
+export function listLookups(q = "", offset = 0): Promise<LookupListItem[]> {
+  return request<LookupListItem[]>(`/v1/lookups?${new URLSearchParams({ q, offset: String(offset), limit: "30" })}`);
 }
 
 export function resolveLookup(payload: {

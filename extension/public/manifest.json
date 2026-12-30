@@ -1,22 +1,14 @@
 {
   "manifest_version": 3,
   "name": "Instant Prospect Lookup",
-  "version": "0.1.0",
-  "description": "Highlight a prospect name on LinkedIn or a company site and generate a source-backed sales brief.",
-  "permissions": ["storage", "activeTab", "scripting"],
-  "host_permissions": ["https://*/*", "http://*/*"],
-  "action": {
-    "default_title": "Instant Prospect Lookup",
-    "default_popup": "src/popup.html"
-  },
-  "background": {
-    "service_worker": "background.js"
-  },
-  "content_scripts": [
-    {
-      "matches": ["https://*/*", "http://*/*"],
-      "js": ["content.js"],
-      "run_at": "document_idle"
-    }
-  ]
+  "version": "0.2.0",
+  "minimum_chrome_version": "116",
+  "description": "Research a highlighted prospect beside the page, with inspectable evidence and explicit trust labels.",
+  "permissions": ["storage", "activeTab", "scripting", "sidePanel", "contextMenus"],
+  "host_permissions": ["http://127.0.0.1:8000/*", "http://localhost:8000/*"],
+  "optional_host_permissions": ["https://*/*", "http://*/*"],
+  "action": {"default_title": "Open prospect research"},
+  "side_panel": {"default_path": "src/popup.html"},
+  "background": {"service_worker": "background.js"},
+  "commands": {"open-research": {"suggested_key": {"default": "Alt+Shift+P"}, "description": "Research the current selection"}}
 }
